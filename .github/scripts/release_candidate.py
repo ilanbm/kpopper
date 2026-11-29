@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release
@@ -20,8 +21,8 @@ def git(*args):
     return release.sh("git", *args, cwd=ROOT).strip()
 
 
-def api(path, method="GET"):
-    return json.loads(release.sh("gh", "api", "--method", method, path))
+def api(path):
+    return json.loads(release.sh("gh", "api", path, timeout=30))
 
 
 def repository():
@@ -93,31 +94,47 @@ def previous_published(version):
     return git("rev-parse", "FETCH_HEAD^{commit}")
 
 
+def current_event_pr(snapshot):
+    pr = fetch_pr(snapshot["number"])
+    if (pr["number"] != snapshot["number"] or
+            any(pr[side]["sha"] != snapshot[side]["sha"] for side in ("head", "base"))):
+        raise SystemExit("release candidate or base moved after this pull request check was requested")
+    return pr
+
+
+def recovery_runs(pr):
+    lines = [line.strip() for line in (pr.get("body") or "").splitlines()
+             if line.strip().lower().startswith("release-recovery:")]
+    if not lines:
+        return None
+    match = re.fullmatch(r"Release-Recovery:[ \t]+([1-9][0-9]*)[ \t]+([1-9][0-9]*)", lines[0], re.I)
+    if len(lines) != 1 or not match or match[1] == match[2]:
+        raise SystemExit("Release-Recovery must name one baseline run and one distinct Windows run")
+    return match.groups()
+
+
 def select(event, event_name):
     head = os.environ["GITHUB_SHA"]
     result = {"release": "false", "promotion": "false", "source": head, "baseline": ""}
     if event_name == "push":
         result["promotion"] = str(version_at(head) != version_at(head + "^")).lower()
-        return result
-    number = event.get("inputs", {}).get("release_pr")
-    if event_name == "workflow_dispatch" and not number:
-        # A diagnostic run contributes the same required check context. It must
-        # not turn a version PR green while bypassing its publication gate.
+    elif event_name == "workflow_dispatch":
+        # Dispatch is for diagnostics. Only the PR event can supply a release run.
         if (os.environ.get("GITHUB_REF", "").startswith("refs/heads/release/") or
                 version_at(head) != version_at("refs/remotes/origin/main")):
-            raise SystemExit("version-changing manual checks require release_pr and the publication gate")
-    if event_name == "pull_request":
-        pr = event["pull_request"]
-        if version_at(pr["head"]["sha"]) == version_at(pr["base"]["sha"]):
+            raise SystemExit("version changes require the release pull request check")
+    elif event_name == "pull_request":
+        snapshot = event["pull_request"]
+        if version_at(snapshot["head"]["sha"]) == version_at(snapshot["base"]["sha"]):
             return result
-        number = pr["number"]
-    if number:
-        pr = fetch_pr(number)
-        head = pr["head"]["sha"]
-        expected = event["pull_request"]["head"]["sha"] if event_name == "pull_request" else os.environ["GITHUB_SHA"]
-        if head != expected:
-            raise SystemExit("candidate moved after this check run was requested")
-        result.update(release="true", source=head, baseline=previous_published(version_at(head)))
+        pr = current_event_pr(snapshot)
+        source = pr["head"]["sha"]
+        if git("rev-parse", head + "^{tree}") != git("rev-parse", source + "^{tree}"):
+            raise SystemExit("pull request check does not execute the release candidate tree")
+        result.update(release="true", source=source, baseline=previous_published(version_at(source)))
+        runs = recovery_runs(pr)
+        if runs:
+            result.update(recovery_baseline_run=runs[0], recovery_windows_run=runs[1])
     return result
 
 
@@ -125,11 +142,10 @@ def checked_run(run, jobs, pr, workflow, run_id):
     """A pending publication gate may be red; all actual candidate checks must be green."""
     head = pr["head"]["sha"]
     publish_source.validate_run(run, workflow, repository(), run_id, head)
-    if run["event"] not in ("pull_request", "workflow_dispatch"):
-        raise SystemExit("not a completed candidate check run in this repository")
-    # Dispatch runs use the release branch so the API head and all artifact identities agree.
-    if run["head_sha"] != head or run["head_branch"] != pr["head"]["ref"]:
-        raise SystemExit("candidate checks are stale or belong to another branch")
+    if run["event"] != "pull_request":
+        raise SystemExit("use the check run triggered by the release pull request")
+    if run["head_branch"] != pr["head"]["ref"]:
+        raise SystemExit("candidate checks belong to another branch")
     by_name = {job["name"]: job for job in jobs}
     for name in ("changes", "record", "native-cli / verdict", "candidate-checked"):
         if by_name.get(name, {}).get("conclusion") != "success":
@@ -137,8 +153,8 @@ def checked_run(run, jobs, pr, workflow, run_id):
     for job in jobs:
         if job["name"] != "ci-required" and job["conclusion"] not in ("success", "skipped"):
             raise SystemExit("candidate contains failed or unfinished checks")
-    if "ci-required" not in by_name:
-        raise SystemExit("candidate merge gate is missing")
+    if by_name.get("ci-required", {}).get("conclusion") not in ("success", "failure"):
+        raise SystemExit("candidate merge gate did not finish normally")
     return by_name["ci-required"]["id"]
 
 
@@ -151,16 +167,106 @@ def require_strict_gate():
         raise SystemExit("main must require ci-required with up-to-date branches before publishing")
 
 
+def read_actions(*args):
+    """Retry only reads, and fail promptly for ordinary client errors."""
+    for delay in (1, 3, None):
+        try:
+            return json.loads(release.sh("gh", "api", *args, timeout=30))
+        except (subprocess.TimeoutExpired, SystemExit) as error:
+            message = str(error)
+            status = re.search(r"HTTP (4[0-9]{2})\b", message)
+            if delay is None or (status and status[1] not in ("408", "429") and "rate limit" not in message.lower()):
+                raise
+            time.sleep(delay)
+
+
+def run_info(run_id):
+    if run_id is None or run_id < 1:
+        raise SystemExit("a positive --run-id is required")
+    run = read_actions(f"repos/{repository()}/actions/runs/{run_id}")
+    if run.get("id") != run_id:
+        raise SystemExit("GitHub returned a different run ID")
+    return run
+
+
+def latest_jobs(run_id):
+    pages = read_actions("--paginate", "--slurp",
+                         f"repos/{repository()}/actions/runs/{run_id}/jobs?filter=latest&per_page=100")
+    return [job for page in pages for job in page["jobs"]]
+
+
+def require_gate_on_pr(pr, gate):
+    # The run API can return an empty pull_requests list, even for a PR run.
+    # The PR's own check rollup must list the exact job selected for publication.
+    status = json.loads(release.sh("gh", "pr", "view", str(pr["number"]), "--repo", repository(),
+                                   "--json", "headRefOid,statusCheckRollup", timeout=30))
+    if status.get("headRefOid") != pr["head"]["sha"] or not any(
+            check.get("name") == "ci-required" and check.get("detailsUrl") == gate["html_url"]
+            and check.get("status") == "COMPLETED"
+            for check in (status.get("statusCheckRollup") or [])):
+        raise SystemExit("the release PR does not show ci-required from this check run")
+
+
 def publication_plan(number, run_id):
     pr = fetch_pr(number)
     require_strict_gate()
     workflow = api(f"repos/{repository()}/actions/workflows/check.yml")
-    run = api(f"repos/{repository()}/actions/runs/{int(run_id)}")
-    pages = json.loads(release.sh("gh", "api", "--paginate", "--slurp",
-                                f"repos/{repository()}/actions/runs/{int(run_id)}/jobs?filter=latest&per_page=100"))
-    gate = checked_run(run, [job for page in pages for job in page["jobs"]], pr, workflow, run_id)
+    run = run_info(run_id)
+    jobs = latest_jobs(run_id)
+    gate_id = checked_run(run, jobs, pr, workflow, run_id)
+    gate = next(job for job in jobs if job["id"] == gate_id)
+    require_gate_on_pr(pr, gate)
     return {"version": version_at(pr["head"]["sha"]), "source": pr["head"]["sha"],
-            "base": pr["base"]["sha"], "run_id": str(run["id"]), "gate_job": str(gate)}
+            "base": pr["base"]["sha"], "run_id": str(run["id"]), "gate_job": str(gate_id),
+            "run_attempt": run["run_attempt"], "gate_conclusion": gate["conclusion"]}
+
+
+def wait_for_run(run_id, *, after_attempt=0, timeout=4 * 60 * 60):
+    """Wait in the process. Emit no output for ordinary status polls."""
+    deadline = time.monotonic() + timeout
+    while True:
+        run = run_info(run_id)
+        if run["run_attempt"] > after_attempt:
+            if run["status"] in ("waiting", "action_required") or run["conclusion"] == "action_required":
+                raise SystemExit(f"run {run_id} requires approval or other action")
+            if run["status"] == "completed":
+                return run
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise SystemExit(f"timed out waiting for run {run_id}")
+        time.sleep(min(30, remaining))
+
+
+def wait_for_publisher(run_id):
+    run = wait_for_run(run_id)
+    expected = {"id": run_id, "head_branch": "main", "event": "workflow_dispatch",
+                "conclusion": "success"}
+    if (any(run.get(key) != value for key, value in expected.items()) or
+            (run.get("repository") or {}).get("full_name") != repository() or
+            run.get("path", "").split("@", 1)[0] != ".github/workflows/publish.yml"):
+        raise SystemExit(f"run {run_id} is not a successful main publisher")
+    if not any(job["name"] == "merge-gate" and job["conclusion"] == "success" for job in latest_jobs(run_id)):
+        raise SystemExit(f"publisher run {run_id} did not verify the merge gate")
+    return {"run_id": run_id, "conclusion": "success"}
+
+
+def rerun_merge_gate(number, run_id, source):
+    plan = publication_plan(number, run_id)
+    if plan["source"] != source:
+        raise SystemExit("published candidate moved before rechecking the merge gate")
+    if plan["gate_conclusion"] == "success":
+        return plan
+    release.sh("gh", "api", "--method", "POST",
+               f"repos/{repository()}/actions/jobs/{plan['gate_job']}/rerun", timeout=30)
+    run = wait_for_run(run_id, after_attempt=plan["run_attempt"], timeout=15 * 60)
+    gate = next((job for job in latest_jobs(run_id) if job["name"] == "ci-required"), {})
+    # The PR may already have auto-merged on this result. Read the exact run and
+    # job, without requiring the PR to still be open after its successful check.
+    if (run["head_sha"] != source or run["conclusion"] != "success" or
+            str(gate.get("id")) == plan["gate_job"] or gate.get("conclusion") != "success"):
+        raise SystemExit("the new ci-required result did not validate the published candidate")
+    return {**plan, "run_attempt": run["run_attempt"], "gate_job": str(gate["id"]),
+            "gate_conclusion": "success"}
 
 
 def verify_available(source, version):
@@ -185,9 +291,11 @@ def verify_available(source, version):
                        check=True, stdout=subprocess.DEVNULL)
 
 
-def verify_pr(number):
+def verify_pr(number, source):
     pr = fetch_pr(number)
-    verify_available(pr["head"]["sha"], version_at(pr["head"]["sha"]))
+    if pr["head"]["sha"] != source:
+        raise SystemExit("release candidate moved before the publication check")
+    verify_available(source, version_at(source))
 
 
 def verify_main(head):
@@ -209,23 +317,29 @@ def emit(values):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--select", action="store_true")
-    parser.add_argument("--plan", action="store_true")
-    parser.add_argument("--verify-pr", action="store_true")
-    parser.add_argument("--verify-main", action="store_true")
+    operations = parser.add_mutually_exclusive_group(required=True)
+    for operation in ("select", "plan", "verify-pr", "verify-main", "wait-candidate",
+                      "wait-publisher", "rerun-merge-gate"):
+        operations.add_argument(f"--{operation}", action="store_true")
     parser.add_argument("--pr", type=int)
     parser.add_argument("--run-id", type=int)
+    parser.add_argument("--source")
     args = parser.parse_args()
     if args.select:
         emit(select(json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text()), os.environ["GITHUB_EVENT_NAME"]))
     elif args.plan:
         emit(publication_plan(args.pr, args.run_id))
     elif args.verify_pr:
-        verify_pr(args.pr)
+        verify_pr(args.pr, args.source)
     elif args.verify_main:
         verify_main(os.environ["GITHUB_SHA"])
-    else:
-        parser.error("choose an operation")
+    elif args.wait_candidate:
+        wait_for_run(args.run_id)
+        emit(publication_plan(args.pr, args.run_id))
+    elif args.wait_publisher:
+        emit(wait_for_publisher(args.run_id))
+    elif args.rerun_merge_gate:
+        emit(rerun_merge_gate(args.pr, args.run_id, args.source))
 
 
 if __name__ == "__main__":

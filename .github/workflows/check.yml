@@ -2,19 +2,6 @@ name: kpopper check
 
 on:
   workflow_dispatch:
-    inputs:
-      release_pr:
-        description: Release pull request number (leave empty for a full diagnostic run)
-        type: string
-        required: false
-      recovery_baseline_run:
-        description: Full release check with only Windows test failures (requires Windows supplement)
-        type: string
-        required: false
-      recovery_windows_run:
-        description: Successful full Windows native check after a Windows-only fixture correction
-        type: string
-        required: false
   pull_request:
     branches: [main]
   push:
@@ -59,18 +46,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python .github/scripts/release_candidate.py --select
-      - name: Validate recovery inputs before selecting checks
-        env:
-          BASELINE_RUN: ${{ inputs.recovery_baseline_run }}
-          WINDOWS_RUN: ${{ inputs.recovery_windows_run }}
-          RELEASE: ${{ steps.candidate.outputs.release }}
-          RELEASE_PR: ${{ inputs.release_pr }}
-        run: |
-          if [ -n "$BASELINE_RUN$WINDOWS_RUN" ]; then
-            test "$GITHUB_EVENT_NAME" = workflow_dispatch
-            test "$RELEASE" = true
-            test -n "$RELEASE_PR" && test -n "$BASELINE_RUN" && test -n "$WINDOWS_RUN"
-          fi
       - name: Select the lanes the change reads
         id: select
         env:
@@ -102,13 +77,13 @@ jobs:
           fi
       - name: Verify prior complete tests against this release source
         id: recovery
-        if: inputs.recovery_baseline_run != ''
+        if: steps.candidate.outputs.recovery_baseline_run != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          BASELINE_RUN: ${{ inputs.recovery_baseline_run }}
-          WINDOWS_RUN: ${{ inputs.recovery_windows_run }}
+          BASELINE_RUN: ${{ steps.candidate.outputs.recovery_baseline_run }}
+          WINDOWS_RUN: ${{ steps.candidate.outputs.recovery_windows_run }}
           SOURCE: ${{ steps.candidate.outputs.source }}
-          RELEASE_PR: ${{ inputs.release_pr }}
+          RELEASE_PR: ${{ github.event.pull_request.number }}
         run: >-
           python .github/scripts/release_recovery.py
           --baseline-run "$BASELINE_RUN" --windows-run "$WINDOWS_RUN"
@@ -247,6 +222,10 @@ jobs:
     needs: [changes, candidate-checked]
     if: always()
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -262,8 +241,24 @@ jobs:
         if: needs.changes.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number || inputs.release_pr }}
-        run: python .github/scripts/release_candidate.py --verify-pr --pr "$PR"
+          PR: ${{ github.event.pull_request.number }}
+          SOURCE: ${{ needs.changes.outputs.source }}
+        run: python .github/scripts/release_candidate.py --verify-pr --pr "$PR" --source "$SOURCE"
+      - name: Retrieve the crate verified by this run
+        if: needs.changes.outputs.release == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-crate
+          path: ${{ runner.temp }}/verified-crate
+          run-id: ${{ github.run_id }}
+          github-token: ${{ github.token }}
+      - name: crates.io serves the verified crate bytes
+        if: needs.changes.outputs.release == 'true'
+        env:
+          CRATE_DIR: ${{ runner.temp }}/verified-crate
+        run: |
+          version=$(cat VERSION)
+          python .github/scripts/publish_crate.py --served "$CRATE_DIR/kpopper-$version.crate"
       - name: Main is exactly the candidate already checked and published
         if: needs.changes.outputs.promotion == 'true'
         env:

@@ -1,5 +1,7 @@
 """Release candidates cannot expose a plugin before its matching native downloads."""
 import importlib.util
+import io
+from contextlib import redirect_stdout
 import json
 import os
 from pathlib import Path
@@ -105,6 +107,25 @@ class CandidateTree(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "differs"):
                 C.verify_main(self.git("rev-parse", "HEAD"))
 
+    def test_release_pr_runs_the_exact_candidate_tree(self):
+        self.git("checkout", "-q", "old-release")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "merge", "--no-ff", "-qm", "Synthetic PR merge", self.head)
+        merge = self.git("rev-parse", "HEAD")
+        self.assertNotEqual(merge, self.head)
+        event = {"pull_request": self.pr}
+        with patch.object(C, "fetch_pr", return_value=self.pr), \
+                patch.object(C, "previous_published", return_value=self.base):
+            with patch.dict(os.environ, GITHUB_SHA=merge):
+                selected = C.select(event, "pull_request")
+            self.assertEqual(selected, {"release": "true", "promotion": "false",
+                                        "source": self.head, "baseline": self.base})
+            (self.root / "other").write_text("mismatched merge")
+            self.commit()
+            with patch.dict(os.environ, GITHUB_SHA=self.git("rev-parse", "HEAD")), \
+                    self.assertRaisesRegex(SystemExit, "candidate tree"):
+                C.select(event, "pull_request")
+
     def test_release_selector_includes_platform_changes_before_the_version_pr(self):
         candidate = self.head
         self.git("checkout", "-q", "old-release")
@@ -128,12 +149,12 @@ class RunBoundary(unittest.TestCase):
         self.env = patch.dict(os.environ, GITHUB_REPOSITORY="owner/repo")
         self.env.start()
         self.addCleanup(self.env.stop)
-        self.pr = {"head": {"sha": "a" * 40, "ref": "release/1.1.0"}}
+        self.pr = {"number": 5, "head": {"sha": "a" * 40, "ref": "release/1.1.0"}}
         self.workflow = {"id": 7, "path": ".github/workflows/check.yml"}
         self.run = {"id": 123, "workflow_id": 7, "path": ".github/workflows/check.yml",
                     "repository": {"full_name": "owner/repo"}, "head_repository": {"full_name": "owner/repo"},
                     "status": "completed", "event": "pull_request", "head_sha": "a" * 40,
-                    "head_branch": "release/1.1.0"}
+                    "head_branch": "release/1.1.0", "pull_requests": [{"number": 5}]}
         self.jobs = [{"id": i, "name": name, "conclusion": "success"} for i, name in enumerate(
             ["changes", "record", "native-cli / verdict", "candidate-checked", "ci-required"], 1)]
         self.jobs[-1]["conclusion"] = "failure"
@@ -151,6 +172,33 @@ class RunBoundary(unittest.TestCase):
                              ("event", "push"), ("head_repository", {"full_name": "attacker/repo"})):
             with self.subTest(field=field), self.assertRaises(SystemExit):
                 C.checked_run({**self.run, field: value}, self.jobs, self.pr, self.workflow, 123)
+
+    def test_dispatch_run_cannot_supply_publication(self):
+        with self.assertRaisesRegex(SystemExit, "pull request"):
+            C.checked_run({**self.run, "event": "workflow_dispatch"}, self.jobs, self.pr, self.workflow, 123)
+
+    def test_publisher_admits_only_a_gate_reported_on_the_exact_pr_head(self):
+        self.run["pull_requests"] = []
+        self.run["run_attempt"] = 1
+        self.pr["base"] = {"sha": "b" * 40}
+        gate_url = "https://github.com/owner/repo/actions/runs/123/job/5"
+        self.jobs[-1]["html_url"] = gate_url
+        check = {"name": "ci-required", "detailsUrl": gate_url, "status": "COMPLETED"}
+        status = {"headRefOid": self.pr["head"]["sha"], "statusCheckRollup": [check]}
+        with (patch.object(C, "fetch_pr", return_value=self.pr),
+              patch.object(C, "require_strict_gate"),
+              patch.object(C, "api", return_value=self.workflow),
+              patch.object(C, "run_info", return_value=self.run),
+              patch.object(C, "latest_jobs", return_value=self.jobs),
+              patch.object(C, "version_at", return_value="1.1.0"),
+              patch.object(C.release, "sh", return_value=json.dumps(status)) as gh):
+            self.assertEqual(C.publication_plan(5, 123)["gate_job"], "5")
+            for wrong in ({**status, "headRefOid": "c" * 40},
+                          {**status, "statusCheckRollup": []},
+                          {**status, "statusCheckRollup": [{**check, "detailsUrl": gate_url + "6"}]}):
+                with self.subTest(wrong=wrong), self.assertRaisesRegex(SystemExit, "ci-required"):
+                    gh.return_value = json.dumps(wrong)
+                    C.publication_plan(5, 123)
 
     def test_missing_gate_or_failed_native_job_cannot_be_masked(self):
         with self.assertRaises(SystemExit):
@@ -184,18 +232,44 @@ class RunBoundary(unittest.TestCase):
             self.assertEqual(C.release.frozen_releases("1.0.0"), ["v1.1.0", "v1.1.0"])
             self.assertEqual(C.release.frozen_releases("1.1.0"), [])
 
-    def test_queued_dispatch_cannot_build_a_newer_candidate_under_an_old_run(self):
-        with patch.dict(os.environ, GITHUB_SHA="b" * 40), patch.object(C, "fetch_pr", return_value=self.pr):
-            with self.assertRaisesRegex(SystemExit, "moved"):
-                C.select({"inputs": {"release_pr": "5"}}, "workflow_dispatch")
+    def test_queued_pr_check_cannot_build_a_new_head_or_base(self):
+        current = {"number": 5, "head": {"sha": "a" * 40}, "base": {"sha": "b" * 40}}
+        for side in ("head", "base"):
+            stale = {**current, side: {"sha": "c" * 40}}
+            with self.subTest(side=side), patch.object(C, "fetch_pr", return_value=current), \
+                    self.assertRaisesRegex(SystemExit, "moved"):
+                C.current_event_pr(stale)
 
-    def test_manual_diagnostic_cannot_greenlight_a_version_pr_without_publication(self):
+    def test_manual_diagnostic_cannot_check_a_version_pr(self):
         for branch in ("release/1.1.0", "feature-with-version-change"):
             with self.subTest(branch=branch), \
                  patch.dict(os.environ, GITHUB_SHA="a" * 40, GITHUB_REF="refs/heads/" + branch), \
-                 patch.object(C, "version_at", side_effect=["1.1.0", "1.0.0"]):
-                with self.assertRaisesRegex(SystemExit, "release_pr"):
-                    C.select({"inputs": {}}, "workflow_dispatch")
+                 patch.object(C, "version_at", side_effect=["1.1.0", "1.0.0"]), \
+                 self.assertRaisesRegex(SystemExit, "pull request check"):
+                C.select({"inputs": {"release_pr": "5"}}, "workflow_dispatch")
+
+    def test_same_version_pr_is_ordinary_even_with_a_release_prefixed_branch(self):
+        snapshot = {"head": {"ref": "release/documentation", "sha": "a" * 40}, "base": {"sha": "b" * 40}}
+        with (patch.dict(os.environ, GITHUB_SHA="c" * 40),
+              patch.object(C, "version_at", return_value="1.0.0"),
+              patch.object(C, "fetch_pr") as candidate):
+            selected = C.select({"pull_request": snapshot}, "pull_request")
+            self.assertEqual(selected["source"], "c" * 40)
+            self.assertEqual(selected["release"], "false")
+            candidate.assert_not_called()
+
+    def test_recovery_requires_one_explicit_pair_of_distinct_run_ids(self):
+        self.assertIsNone(C.recovery_runs({"body": "Ordinary release"}))
+        self.assertEqual(C.recovery_runs({"body": "Notes\nRelease-Recovery: 123 456\n"}), ("123", "456"))
+        for bad in ("123", "123 123", "0 456", "123 456\nRelease-Recovery: 789 999"):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                C.recovery_runs({"body": "Release-Recovery: " + bad})
+
+    def test_availability_check_cannot_accept_a_different_candidate(self):
+        with patch.object(C, "fetch_pr", return_value=self.pr), patch.object(C, "verify_available") as available:
+            with self.assertRaisesRegex(SystemExit, "moved"):
+                C.verify_pr(5, "b" * 40)
+            available.assert_not_called()
 
     def test_manual_diagnostics_without_a_version_change_still_work(self):
         with patch.dict(os.environ, GITHUB_SHA="a" * 40, GITHUB_REF="refs/heads/main"), \
@@ -221,6 +295,85 @@ class RunBoundary(unittest.TestCase):
              patch.object(C.subprocess, "run", side_effect=subprocess.CalledProcessError(22, "curl")):
             with self.assertRaises(subprocess.CalledProcessError):
                 C.verify_available("a" * 40, "1.1.0")
+
+
+class ReleaseWaiting(unittest.TestCase):
+    def test_wait_is_quiet_and_ignores_the_previous_completed_attempt(self):
+        old = {"run_attempt": 1, "status": "completed", "conclusion": "failure"}
+        active = {"run_attempt": 2, "status": "in_progress", "conclusion": None}
+        finished = {**active, "status": "completed", "conclusion": "success"}
+        with patch.object(C, "run_info", side_effect=[old, active, finished]), \
+                patch.object(C.time, "sleep") as sleep, redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(C.wait_for_run(123, after_attempt=1), finished)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(output.getvalue(), "")
+
+    def test_transient_action_reads_retry_without_emitting_a_status_or_mutating_github(self):
+        payload = '{"id": 123, "status": "completed"}'
+        with (patch.object(C.release, "sh", side_effect=[subprocess.TimeoutExpired("gh", 30),
+                                                        SystemExit("gh: HTTP 503"), payload]) as gh,
+              patch.object(C.time, "sleep") as sleep, redirect_stdout(io.StringIO()) as output):
+            self.assertEqual(C.read_actions("repos/owner/repo/actions/runs/123")["id"], 123)
+        self.assertEqual(gh.call_count, 3)
+        self.assertTrue(all(call.args[:2] == ("gh", "api") for call in gh.call_args_list))
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 3])
+        self.assertEqual(output.getvalue(), "")
+        with (patch.object(C.release, "sh", side_effect=SystemExit("gh: HTTP 404")) as gh,
+              patch.object(C.time, "sleep") as sleep, self.assertRaisesRegex(SystemExit, "404")):
+            C.read_actions("repos/owner/repo/actions/runs/404")
+        self.assertEqual(gh.call_count, 1)
+        sleep.assert_not_called()
+
+    def test_wait_returns_control_when_approval_is_needed_or_the_deadline_expires(self):
+        pending = {"run_attempt": 1, "status": "completed", "conclusion": "action_required"}
+        with patch.object(C, "run_info", return_value=pending), patch.object(C.time, "sleep") as sleep, \
+                self.assertRaisesRegex(SystemExit, "requires approval"):
+            C.wait_for_run(123)
+        sleep.assert_not_called()
+        with patch.object(C, "run_info", return_value={**pending, "status": "queued", "conclusion": None}), \
+                patch.object(C.time, "monotonic", side_effect=[0, 2]), \
+                self.assertRaisesRegex(SystemExit, "timed out"):
+            C.wait_for_run(123, timeout=1)
+
+    def test_publisher_wait_reports_success_only_for_the_main_publisher(self):
+        run = {"id": 123, "head_branch": "main", "event": "workflow_dispatch", "conclusion": "success",
+               "repository": {"full_name": "owner/repo"}, "path": ".github/workflows/publish.yml"}
+        with patch.dict(os.environ, GITHUB_REPOSITORY="owner/repo"), \
+                patch.object(C, "wait_for_run", return_value=run), \
+                patch.object(C, "latest_jobs", return_value=[{"name": "merge-gate", "conclusion": "success"}]):
+            self.assertEqual(C.wait_for_publisher(123), {"run_id": 123, "conclusion": "success"})
+            for field, value in (("path", ".github/workflows/check.yml"), ("conclusion", "failure")):
+                with self.subTest(field=field), patch.dict(run, {field: value}), self.assertRaises(SystemExit):
+                    C.wait_for_publisher(123)
+            with patch.object(C, "latest_jobs", return_value=[]), self.assertRaisesRegex(SystemExit, "merge gate"):
+                C.wait_for_publisher(123)
+
+    def test_only_the_pr_merge_gate_is_rerun_and_only_a_new_success_completes_publish(self):
+        candidate = {"source": "a" * 40, "gate_job": "789", "run_attempt": 2, "gate_conclusion": "failure"}
+        new_run = {"head_sha": candidate["source"], "run_attempt": 3, "conclusion": "success"}
+        new_gate = {"id": 790, "name": "ci-required", "conclusion": "success"}
+        with patch.dict(os.environ, GITHUB_REPOSITORY="owner/repo"), \
+                patch.object(C, "publication_plan", return_value=candidate) as plan, \
+                patch.object(C.release, "sh") as gh, patch.object(C, "wait_for_run", return_value=new_run) as wait:
+            with patch.object(C, "latest_jobs", return_value=[new_gate]):
+                self.assertEqual(C.rerun_merge_gate(5, 123, candidate["source"]),
+                                 {**candidate, "run_attempt": 3, "gate_job": "790", "gate_conclusion": "success"})
+            plan.assert_called_once_with(5, 123)
+            gh.assert_called_once_with("gh", "api", "--method", "POST",
+                                       "repos/owner/repo/actions/jobs/789/rerun", timeout=30)
+            wait.assert_called_once_with(123, after_attempt=2, timeout=15 * 60)
+            for gate in ({**new_gate, "id": 789}, {**new_gate, "conclusion": "failure"}):
+                with self.subTest(gate=gate), patch.object(C, "latest_jobs", return_value=[gate]), \
+                        self.assertRaisesRegex(SystemExit, "ci-required"):
+                    C.rerun_merge_gate(5, 123, candidate["source"])
+
+    def test_no_rerun_for_an_already_green_gate_or_a_moved_candidate(self):
+        plan = {"source": "a" * 40, "gate_conclusion": "success"}
+        with patch.object(C, "publication_plan", return_value=plan), patch.object(C.release, "sh") as gh:
+            self.assertEqual(C.rerun_merge_gate(5, 123, plan["source"]), plan)
+            with self.assertRaisesRegex(SystemExit, "moved"):
+                C.rerun_merge_gate(5, 123, "b" * 40)
+            gh.assert_not_called()
 
 
 if __name__ == "__main__":
