@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Text search automatically reuses a private index when the default cache is read-only. Ordinary readers reuse computed values while assessing an unchanged record. This also speeds up the checks performed when opening a session and saving changes.
+
 ## 0.19.0 — 2026-11-22
 
 ### Search

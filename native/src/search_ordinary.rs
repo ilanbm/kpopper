@@ -257,7 +257,7 @@ pub(super) fn corpus(
             && conflicts.is_empty()
             && sort_error(capture.source()).is_none()
         {
-            let mut reader = R::Reader::search_inputs(document, runtime.as_ref())?;
+            let mut reader = R::Reader::inputs(document, runtime.as_ref())?;
             if let Some(changes) = crate::search_dependencies::changes(store, &reader) {
                 reader.prepare_search(changes.needs_counts, !store.previous.is_empty())?;
                 incremental = Some((World::from_reader(reader, Some(&changes.dirty))?, changes));

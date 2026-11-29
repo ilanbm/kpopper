@@ -1710,9 +1710,8 @@ fn prepare_with_inventory_mode(
     )?;
     let runtime = crate::public_workspace::runtime_for_document(&source)?;
     let groups = legacy_named::normalize_groups(&document.hypotheses)?;
-    let mut reader = Reader::new(&source, runtime.as_ref())
-        .map_err(|e| crate::ordinary_fields::in_record_order(&document.source, e))?
-        .with_layers(groups.clone(), BTreeSet::new())?;
+    let mut reader = Reader::layered(&source, &groups, &BTreeSet::new(), runtime.as_ref())
+        .map_err(|e| crate::ordinary_fields::in_record_order(&document.source, e))?;
     reader.for_action(action)?;
     let (normalized, notes) = reader.normalize(action)?;
     // `answer` and `correct` rewrite an entry in place: no sameness candidates, no supersede.

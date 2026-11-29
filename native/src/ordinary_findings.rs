@@ -67,6 +67,7 @@ fn complete_reads(pred: &V) -> Option<Vec<String>> {
     Some(reads.into_iter().collect())
 }
 fn computation_error(reader: &Reader<'_>, pred: &V) -> String {
+    let legacy = !matches!(pred, V::Map(_));
     let converted;
     let pred = if matches!(pred, V::Map(_)) {
         pred
@@ -91,6 +92,9 @@ fn computation_error(reader: &Reader<'_>, pred: &V) -> String {
         &converted
     };
     if let Some(result) = reader.cached_predicate(pred) {
+        return result.error;
+    }
+    if legacy && let Some(result) = reader.legacy_predicate(pred) {
         return result.error;
     }
     R::compute(&reader.raw, &reader.ids, Some(pred), reader.program())["error"]
@@ -122,7 +126,14 @@ pub(crate) fn condition(reader: &Reader<'_>, pred: &V) -> Result<(String, Option
         }
         (converted, R::why_undecided(pred).is_empty())
     };
-    if let Some(result) = reader.cached_predicate(&expression) {
+    let cached = reader.cached_predicate(&expression).or_else(|| {
+        if matches!(pred, V::Map(_)) {
+            None
+        } else {
+            reader.legacy_predicate(&expression)
+        }
+    });
+    if let Some(result) = cached {
         let holds = if result.error.is_empty() && decidable {
             result.holds
         } else {
@@ -207,15 +218,12 @@ pub(crate) fn snapshot_value(reader: &Reader<'_>, dep: &str) -> Result<V> {
         return Ok(V::Null);
     }
     if matches!(b.get("rule"), Some(V::Map(_))) {
-        let result = R::compute(&reader.raw, &reader.ids, None, reader.program());
-        let value = V::from_json(&result["values"][dep]["value"])?;
+        let result = reader.calculation(dep);
+        let value = V::from_json(&result["value"])?;
         if value == V::Null {
             return Err(error(&format!(
                 "cannot snapshot {dep}: {}",
-                result["values"][dep]["reason"]
-                    .as_str()
-                    .or_else(|| result["error"].as_str())
-                    .unwrap_or("unavailable")
+                result["reason"].as_str().unwrap_or("unavailable")
             )));
         }
         return Ok(obj([(

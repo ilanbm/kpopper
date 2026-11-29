@@ -178,6 +178,7 @@ fn page_projection(
                 body.insert("v".into(), value);
             }
         }
+        projection.base.reader.invalidate_evaluation();
         hub = projection.hub_data()?;
     } else {
         // An arrangement is held against the brief, so a page with none draws no

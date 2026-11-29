@@ -211,6 +211,17 @@ pub(crate) fn builtins(reader: &Reader<'_>) -> Result<Map> {
     if wanted.is_empty() {
         return Ok(Map::new());
     }
+    // Page counters acquire values from the page projection. Building their
+    // names alone needs no evaluation of the record's judgment conditions.
+    let counts = if wanted.iter().any(|id| id.starts_with("graph.")) {
+        graph_counts(reader)?
+    } else {
+        Map::new()
+    };
+    Ok(builtin_nodes(wanted, &counts))
+}
+
+fn graph_counts(reader: &Reader<'_>) -> Result<Map> {
     let dep = text(&reader.fields["deps"])?;
     let judgments = reader
         .raw
@@ -364,6 +375,10 @@ pub(crate) fn builtins(reader: &Reader<'_>) -> Result<Map> {
             refuted.len() as f64 / high.len() as f64
         }))?,
     );
+    Ok(counts)
+}
+
+fn builtin_nodes(wanted: Vec<&String>, counts: &Map) -> Map {
     let names = [
         "entries the record holds",
         "judgments the record holds",
@@ -384,7 +399,7 @@ pub(crate) fn builtins(reader: &Reader<'_>) -> Result<Map> {
         "recent sessions in a row whose intent no tab serves",
         "entries and judgments some section of the page picks",
     ];
-    Ok(wanted
+    wanted
         .into_iter()
         .map(|k| {
             let mut body = Map::from([(
@@ -400,5 +415,5 @@ pub(crate) fn builtins(reader: &Reader<'_>) -> Result<Map> {
             body.insert("from".into(), V::Text(origin.into()));
             (k.clone(), V::Map(body))
         })
-        .collect())
+        .collect()
 }

@@ -87,15 +87,6 @@ pub(crate) fn discard_frames() {
     });
 }
 
-fn location(record: &Path) -> Option<PathBuf> {
-    let root = crate::public_workspace::runtime_cache()
-        .ok()?
-        .join("search-v1");
-    let key = sha256(record.to_str()?.as_bytes());
-    root.is_absolute()
-        .then(|| root.join(format!("{key}.sqlite")))
-}
-
 fn row_digest(reference: &str, input: &str, data: &str) -> String {
     sha256(
         &[
@@ -114,11 +105,22 @@ impl Index {
         ComputationScope(ACTIVE.with_borrow_mut(|slot| slot.replace(self.calculations.clone())))
     }
     pub fn open(record: &Path, create: bool) -> Option<Self> {
-        let path = location(record)?;
-        if !create && !path.is_file() {
-            return None;
-        }
-        Self::open_path(&path).ok()
+        let file = format!("{}.sqlite", sha256(record.to_str()?.as_bytes()));
+        let open = |root: PathBuf| {
+            let path = root.join("search-v1").join(&file);
+            if !path.is_absolute() || (!create && !path.is_file()) {
+                return None;
+            }
+            Self::open_path(&path).ok()
+        };
+        crate::public_workspace::runtime_cache()
+            .ok()
+            .and_then(open)
+            .or_else(|| {
+                use crate::private_cache::Access;
+                let access = if create { Access::Create } else { Access::Existing };
+                crate::private_cache::fallback(access).and_then(open)
+            })
     }
 
     fn open_path(path: &Path) -> Result<Self> {
@@ -157,6 +159,9 @@ impl Index {
                 | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         db.busy_timeout(Duration::from_millis(750))?;
+        if db.is_readonly(rusqlite::MAIN_DB)? {
+            return Err("read-only search index".into());
+        }
         // WAL permits concurrent readers of the last complete generation. A
         // filesystem that has not enabled WAL can still use ordinary snapshots.
         let journal: String = db.pragma_query_value(None, "journal_mode", |r| r.get(0))?;

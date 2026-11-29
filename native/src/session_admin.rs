@@ -225,7 +225,7 @@ struct Readiness {
     cache: PathBuf,
     cache_entry: PathBuf,
 }
-fn readiness(check_cache: bool) -> Result<Readiness> {
+fn readiness(check_cache: bool, preparing: bool) -> Result<Readiness> {
     let configured = std::env::var_os("KPOPPER_NATIVE_RESOURCES").map(PathBuf::from);
     let selection = crate::public_workspace::select_resources(
         &std::env::current_exe()?,
@@ -246,13 +246,26 @@ fn readiness(check_cache: bool) -> Result<Readiness> {
     let program = crate::ordinary_runtime::Program::inspect(&root, &ordinary)?;
     let core = crate::reasoning_runtime::inspect_archive(&root, &archive, &selection.target)?;
     let archive = root.join(archive);
-    let cache = crate::public_workspace::runtime_cache()?;
-    let cache_entry = cache
-        .join("kpopper/reasoning")
-        .join(core["sha256"].as_str().unwrap());
-    if check_cache && cache_entry.try_exists()? {
-        crate::reasoning_runtime::Runtime::inspect_cache_files(&cache_entry, &core["manifest"])?;
-    }
+    let relative = Path::new("kpopper/reasoning").join(core["sha256"].as_str().unwrap());
+    let (cache, cache_entry) = crate::public_workspace::with_runtime_cache(preparing, |root| {
+        let mut cache = root.to_path_buf();
+        let mut entry = cache.join(&relative);
+        if preparing {
+            let parent = entry.parent().unwrap();
+            fs::create_dir_all(parent)?;
+            tempfile::tempfile_in(parent)?;
+        } else if !entry.is_dir()
+            && let Some(other) = crate::private_cache::fallback(crate::private_cache::Access::Existing)
+            && other.join(&relative).is_dir()
+        {
+            cache = other;
+            entry = cache.join(&relative);
+        }
+        if check_cache && entry.try_exists()? {
+            crate::reasoning_runtime::Runtime::inspect_cache_files(&entry, &core["manifest"])?;
+        }
+        Ok((cache, entry))
+    })?;
     Ok(Readiness {
         archive,
         cache,
@@ -265,7 +278,7 @@ pub fn run(options: &Options, cwd: &Path) -> Result<Output> {
     crate::require(options.anchors.is_empty(), "anchors are only supported by session view")?;
     let cwd = cwd.canonicalize()?;
     let value = match options.operation {
-        Operation::Status => match readiness(true) {
+        Operation::Status => match readiness(true, false) {
             Ok(value) => value.value,
             Err(error) => {
                 return Ok(Output {
@@ -277,7 +290,7 @@ pub fn run(options: &Options, cwd: &Path) -> Result<Output> {
             }
         },
         Operation::Setup => {
-            let ready = readiness(!options.rebuild)?;
+            let ready = readiness(!options.rebuild, true)?;
             let parent = ready.cache_entry.parent().unwrap();
             fs::create_dir_all(parent)?;
             let _guard = crate::history_transaction_fs::DirectoryGuard::acquire(parent, true)?;
@@ -326,7 +339,7 @@ pub fn run(options: &Options, cwd: &Path) -> Result<Output> {
             let enabled = matches!(options.operation, Operation::Enable);
             let mut value = json!({"schema":1,"enabled":enabled});
             if enabled {
-                readiness(true)?;
+                readiness(true, false)?;
                 let tokens = options.tokens.unwrap_or(1000);
                 require((64..=65536).contains(&tokens), "tokens must be 64..65536")?;
                 value["native"] = json!(std::env::current_exe()?.canonicalize()?);

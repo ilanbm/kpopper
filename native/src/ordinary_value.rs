@@ -124,6 +124,9 @@ impl Map {
         self.entries.is_empty()
     }
     fn index_for_text(&self, key: &str) -> Option<usize> {
+        if self.source_keys.is_empty() {
+            return self.index.get(key).copied();
+        }
         if let Some(i) = self.index.get(key).copied()
             && self
                 .source_keys

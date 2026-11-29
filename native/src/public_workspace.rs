@@ -368,6 +368,26 @@ pub(crate) fn runtime_cache() -> Result<PathBuf> {
     Ok(cache)
 }
 
+/// Explicit cache selections stay authoritative. Only storage I/O failures
+/// can select a fallback; a failed runtime integrity check stays an error.
+pub(crate) fn with_runtime_cache<T>(
+    create: bool,
+    use_cache: impl Fn(&Path) -> Result<T>,
+) -> Result<T> {
+    let failure = match runtime_cache() {
+        Ok(path) => match use_cache(&path) {
+            Err(err) if err.0.starts_with("io: ") => err,
+            result => return result,
+        },
+        Err(err) => err,
+    };
+    let access = if create { crate::private_cache::Access::Create } else { crate::private_cache::Access::Inspect };
+    match crate::private_cache::fallback(access) {
+        Some(path) => use_cache(&path),
+        None => Err(failure),
+    }
+}
+
 fn load_runtime(ordinary: bool) -> Result<Option<Runtime>> {
     let configured = std::env::var_os("KPOPPER_NATIVE_RESOURCES").map(PathBuf::from);
     let selection = select_resources(&std::env::current_exe()?, configured.as_deref(), ordinary)?;
@@ -377,8 +397,10 @@ fn load_runtime(ordinary: bool) -> Result<Option<Runtime>> {
     let core = selection
         .core
         .ok_or_else(|| error("native core archive is unavailable"))?;
-    let cache = runtime_cache()?;
-    let runtime = Runtime::open(&root.join(core), &cache, OperationalBounds::default())?;
+    let archive = root.join(core);
+    let runtime = with_runtime_cache(true, |cache| {
+        Runtime::open(&archive, cache, OperationalBounds::default())
+    })?;
     if ordinary {
         let directory = selection
             .ordinary

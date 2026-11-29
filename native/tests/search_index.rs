@@ -63,6 +63,61 @@ fn stored(db: &Connection, id: &str) -> (i64, String, String) {
     )
     .unwrap()
 }
+
+#[test]
+fn restricted_default_reuses_a_private_index_across_processes() {
+    let project = Project::new();
+    let blocked = project.temp.path().join("unavailable-cache");
+    fs::write(&blocked, "a file cannot contain the default cache").unwrap();
+    #[cfg(windows)]
+    let parent = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+    #[cfg(not(windows))]
+    let parent = project.temp.path().to_owned();
+    let private_temp = tempfile::tempdir_in(parent).unwrap();
+    let temporary = private_temp.path().to_path_buf();
+    let search = |args: &[&str]| {
+        let out = project
+            .command(args)
+            .env_remove("KPOPPER_NATIVE_CACHE")
+            .env("XDG_CACHE_HOME", &blocked)
+            .env("XDG_RUNTIME_DIR", &temporary)
+            .env("TMPDIR", &temporary)
+            .env("TEMP", &temporary)
+            .env("TMP", &temporary)
+            .env("LOCALAPPDATA", &temporary)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    let expected = search(&["--no-cache", "search", "copycat"]);
+    assert_eq!(search(&["search", "copycat"]), expected);
+    let directory = fs::read_dir(&temporary)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path().join("search-v1"))
+        .find(|p| p.is_dir())
+        .expect("the default must build an index in a writable private directory");
+    let db_path = fs::read_dir(directory)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "sqlite"))
+        .unwrap();
+    let db = Connection::open(db_path).unwrap();
+    let generation = || {
+        db.query_row("SELECT generation FROM head", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let first = generation();
+    assert!(first > 0);
+    assert_eq!(search(&["search", "copycat"]), expected);
+    assert_eq!(generation(), first);
+}
 #[test]
 fn writes_publish_changed_rows_and_their_dependents_before_the_next_search() {
     let project = Project::new();
