@@ -9,13 +9,14 @@ on:
         type: string
         required: true
       check_run:
-        description: Candidate kpopper check run ID (candidate-checked must have passed)
+        description: kpopper check run triggered by this PR (candidate-checked must have passed)
         type: string
         required: true
 
 permissions:
   contents: read
   actions: read
+  checks: read
   pull-requests: read
 
 # Publication and the release-PR refresher must never move the same candidate concurrently.
@@ -31,7 +32,6 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       source: ${{ steps.plan.outputs.source }}
       run_id: ${{ steps.plan.outputs.run_id }}
-      gate_job: ${{ steps.plan.outputs.gate_job }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -56,6 +56,7 @@ jobs:
     permissions:
       contents: write
       actions: read
+      checks: read
       pull-requests: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -94,19 +95,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ inputs.release_pr }}
-        run: python .github/scripts/release_candidate.py --verify-pr --pr "$PR"
-
-  merge-gate:
-    needs: [plan, publish]
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-    steps:
-      - name: Recheck only the merge gate, without repeating builds or tests
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GATE_JOB: ${{ needs.plan.outputs.gate_job }}
-        run: gh api --method POST "repos/$GITHUB_REPOSITORY/actions/jobs/$GATE_JOB/rerun"
+          SOURCE: ${{ needs.plan.outputs.source }}
+        run: python .github/scripts/release_candidate.py --verify-pr --pr "$PR" --source "$SOURCE"
 
   # crates.io receives the crate from the commit the GitHub release was just made from, once
   # that release is out: the bytes the build job verified, which it checked to build from their
@@ -271,3 +261,45 @@ jobs:
           python trusted/.github/scripts/publish_crate.py --version "$VERSION"
           --source-directory "$GITHUB_WORKSPACE/candidate"
           --served "$RUNNER_TEMP/verified-crate/kpopper-$VERSION.crate"
+
+  merge-gate:
+    # Even if the native assets are already public, finish the registry check before
+    # releasing the PR gate. A previously verified crate needs no new upload.
+    needs: [plan, publish, crate, crate-publish, crate-served]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+      actions: write
+    steps:
+      - name: Require verified native downloads and crate
+        env:
+          PUBLICATION_VERIFIED: >-
+            ${{
+              needs.plan.result == 'success' && needs.publish.result == 'success'
+              && needs.crate.result == 'success'
+              && (needs.crate.outputs.action == 'published' && needs.crate-served.result == 'skipped'
+                  || needs.crate.outputs.action == 'publish' && needs.crate-publish.result == 'success'
+                     && needs.crate-served.result == 'success')
+            }}
+        run: test "$PUBLICATION_VERIFIED" = true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.13'
+      - name: Rerun and wait for only this pull request's merge gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.release_pr }}
+          CHECK_RUN: ${{ needs.plan.outputs.run_id }}
+          SOURCE: ${{ needs.plan.outputs.source }}
+        run: >-
+          python .github/scripts/release_candidate.py --rerun-merge-gate
+          --pr "$PR" --run-id "$CHECK_RUN" --source "$SOURCE"
