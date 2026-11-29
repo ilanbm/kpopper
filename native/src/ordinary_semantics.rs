@@ -346,7 +346,7 @@ pub(crate) struct EvaluationCache {
     predicates: OnceCell<PredicateBatch>,
     focused: bool,
     values: std::cell::RefCell<BTreeMap<String, J>>,
-    focused_predicates: std::cell::RefCell<BTreeMap<String, PredicateEvaluation>>,
+    individual_predicates: std::cell::RefCell<BTreeMap<String, PredicateEvaluation>>,
 }
 
 pub(crate) type SharedEvaluation = Rc<EvaluationCache>;
@@ -627,7 +627,7 @@ impl<'a> Reader<'a> {
         let program = self.program()?;
         if self.evaluation.focused {
             let key = predicate_key(pred).ok()?;
-            if let Some(result) = self.evaluation.focused_predicates.borrow().get(&key) {
+            if let Some(result) = self.evaluation.individual_predicates.borrow().get(&key) {
                 return Some(result.clone());
             }
             let (raw, ids) =
@@ -638,7 +638,7 @@ impl<'a> Reader<'a> {
                 error: result["error"].as_str().unwrap_or("").to_owned(),
             };
             self.evaluation
-                .focused_predicates
+                .individual_predicates
                 .borrow_mut()
                 .insert(key, value.clone());
             return Some(value);
@@ -659,7 +659,23 @@ impl<'a> Reader<'a> {
             .evaluation
             .predicates
             .get_or_init(|| self.predicate_batch(program));
-        batch.legacy.get(&predicate_key(expression).ok()?).cloned()
+        let key = predicate_key(expression).ok()?;
+        if let Some(value) = batch.legacy.get(&key) {
+            return Some(value.clone());
+        }
+        if let Some(value) = self.evaluation.individual_predicates.borrow().get(&key) {
+            return Some(value.clone());
+        }
+        // No declaring judgment can supply this result. Run the original
+        // compute request with its parsed references and retain only success.
+        let value = self.single_predicate(program, expression);
+        if value.error.is_empty() {
+            self.evaluation
+                .individual_predicates
+                .borrow_mut()
+                .insert(key, value.clone());
+        }
+        Some(value)
     }
 
     fn single_predicate(&self, program: &Program, pred: &V) -> PredicateEvaluation {
@@ -683,8 +699,17 @@ impl<'a> Reader<'a> {
                         if matches!(pred, V::Map(_)) {
                             Some((id.clone(), pred, false))
                         } else {
-                            self.derived_comparison(&pred)
-                                .map(|expr| (id.clone(), expr, true))
+                            let expression = self.derived_comparison(&pred)?;
+                            let V::List(declared) = fields.get(text(&self.fields["deps"]).ok()?)?
+                            else {
+                                return None;
+                            };
+                            // The scan uses declared dependencies. Its value matches
+                            // standalone compute only if every operand is declared.
+                            refs(&expression)
+                                .iter()
+                                .all(|r| declared.contains(&s(r)))
+                                .then_some((id.clone(), expression, true))
                         }
                     })
                     .flatten()
@@ -693,6 +718,11 @@ impl<'a> Reader<'a> {
         if predicates.is_empty() {
             return PredicateBatch::default();
         }
+        let legacy = predicates
+            .iter()
+            .filter(|(_, _, legacy)| *legacy)
+            .map(|(id, expression, _)| (id.as_str(), expression))
+            .collect::<BTreeMap<_, _>>();
         let evaluated = (|| -> Result<J> {
             let mut record = crate::ordinary_value::compute_record(&self.raw, &self.ids)?.value;
             let nodes = record["nodes"]
@@ -725,13 +755,8 @@ impl<'a> Reader<'a> {
                         assessed[canonical] = body.get(field).cloned().unwrap_or(J::Null);
                     }
                 }
-                if let Some(source) = assessed["wrong_if"].as_str()
-                    && let Some(expression) = self.derived_comparison(&s(source))
-                {
-                    // Standalone legacy computation receives the expression's own
-                    // references. The check for undeclared premises is independent.
-                    assessed["rests_on"] = json!(refs(&expression));
-                    assessed["wrong_if"] = json_value(&expression, 0)?;
+                if let Some(expression) = legacy.get(id.as_str()) {
+                    assessed["wrong_if"] = json_value(expression, 0)?;
                 }
                 node["assessment_body"] = assessed;
                 node["assessment_fields"] = assessment_fields.clone();
@@ -918,25 +943,40 @@ mod tests {
         let cache = tempfile::tempdir().unwrap();
         let runtime = crate::history_authoring::tests::runtime(cache.path())
             .with_ordinary_program(crate::ordinary_reader::tests::program());
-        let document = V::from_json(&json!({
+        let mut authored = json!({
             "schema": {"deps":"rests_on", "snapshot":"seen", "predicate":"wrong_if"},
             "known": {"p.a":{"v":1}, "p.total":{"rule":{"expr":"p.a + 2"}}},
             "judgments": {
                 "d.declared":{"verdict":"one","rests_on":["p.total"],"seen":{},"wrong_if":"p.total > 2"},
                 "d.missing":{"verdict":"two","rests_on":["p.a"],"seen":{},"wrong_if":"p.total > 2"}
             }
-        })).unwrap();
+        });
+        for declared in [true, false] {
+            authored["judgments"]["d.declared"]["rests_on"] = if declared {
+                json!(["p.total"])
+            } else {
+                json!(["p.a"])
+            };
+            let document = V::from_json(&authored).unwrap();
+            let reader = Reader::new(&document, Some(&runtime)).unwrap();
+            let pred = predicate_of(&reader.raw["d.missing"], &reader.fields);
+            assert_eq!(reader.predicate(&pred).unwrap(), Some(true));
+            assert_eq!(
+                crate::ordinary_findings::condition(&reader, &pred).unwrap(),
+                (String::new(), Some(true))
+            );
+            assert_eq!(
+                reader.predicate(&pred).unwrap(),
+                evaluate(&pred, &reader.raw, &reader.ids, reader.program()).unwrap()
+            );
+        }
+        authored["judgments"]["d.declared"]["wrong_if"] = json!({"expr":"p.total > 2"});
+        let document = V::from_json(&authored).unwrap();
         let reader = Reader::new(&document, Some(&runtime)).unwrap();
-        let pred = predicate_of(&reader.raw["d.missing"], &reader.fields);
-        assert_eq!(reader.predicate(&pred).unwrap(), Some(true));
-        assert_eq!(
-            crate::ordinary_findings::condition(&reader, &pred).unwrap(),
-            (String::new(), Some(true))
-        );
-        assert_eq!(
-            reader.predicate(&pred).unwrap(),
-            evaluate(&pred, &reader.raw, &reader.ids, reader.program()).unwrap()
-        );
+        let structured = predicate_of(&reader.raw["d.declared"], &reader.fields);
+        let legacy = predicate_of(&reader.raw["d.missing"], &reader.fields);
+        assert_eq!(reader.predicate(&structured).unwrap(), None);
+        assert_eq!(reader.predicate(&legacy).unwrap(), Some(true));
     }
 
     #[test]
