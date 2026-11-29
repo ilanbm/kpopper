@@ -684,13 +684,21 @@ fn graph_document(
     }
     let via = hit.iter().cloned().collect::<BTreeMap<_, _>>();
     let mut judgments = JsonMap::new();
+    // All three predicate readings (state, movement and evaluation) see this
+    // same immutable world. Converting the record per judgment is quadratic.
+    let ordinary = std::cell::OnceCell::new();
+    let evaluate = |pred: &V| {
+        ordinary
+            .get_or_init(|| world.reader.ordinary())
+            .predicate(&crate::ordinary_reader::ordinary(pred))
+    };
     for (id, body) in &world.judgments {
-        let (tag, reason) = world.state_with_touched(id, &touched)?;
+        let (tag, reason) = world.state_with_touched_using(id, &touched, &evaluate)?;
         let pred = crate::ordinary_reader::predicate_of(body, world.reader.fields());
         judgments.insert(
             id.clone(),
             json!({
-                "tag":tag, "reason":reason, "evaluation":world.reader.predicate(&pred)?,
+                "tag":tag, "reason":reason, "evaluation":evaluate(&pred)?,
                 "verdict":map(body).ok().and_then(|b| b.get("verdict")).map(V::to_json).transpose()?
             }),
         );

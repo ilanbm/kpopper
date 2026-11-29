@@ -1241,6 +1241,14 @@ impl World<'_> {
         id: &str,
         touched: &BTreeSet<String>,
     ) -> Result<(String, String)> {
+        self.state_with_touched_using(id, touched, &|pred| self.reader.predicate(pred))
+    }
+    pub(crate) fn state_with_touched_using(
+        &self,
+        id: &str,
+        touched: &BTreeSet<String>,
+        evaluate: &impl Fn(&V) -> Result<Option<bool>>,
+    ) -> Result<(String, String)> {
         let world = self;
         fn field<'a>(value: &'a V, key: &str) -> &'a V {
             match value {
@@ -1292,7 +1300,7 @@ impl World<'_> {
             .into_iter()
             .filter(|id| world.reader.ids.contains(id))
             .collect::<Vec<_>>();
-        let evaluated = world.reader.predicate(&pred)?;
+        let evaluated = evaluate(&pred)?;
         if !named.is_empty() && evaluated == Some(true) {
             return result(
                 "FIRED",
@@ -1323,7 +1331,7 @@ impl World<'_> {
             .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
         let moves = world
-            .moved(id)?
+            .moved_with_predicate(id, evaluate)?
             .into_iter()
             .filter(|(dependency, _, _, _)| touched.is_empty() || touched.contains(dependency))
             .collect::<Vec<_>>();
@@ -1441,6 +1449,13 @@ impl World<'_> {
 
 impl World<'_> {
     pub(crate) fn moved(&self, id: &str) -> Result<Vec<(String, V, V, &'static str)>> {
+        self.moved_with_predicate(id, &|pred| self.reader.predicate(pred))
+    }
+    fn moved_with_predicate(
+        &self,
+        id: &str,
+        evaluate: &impl Fn(&V) -> Result<Option<bool>>,
+    ) -> Result<Vec<(String, V, V, &'static str)>> {
         let body = map(&self.judgments[id])?;
         let empty = Map::new();
         let seen = map(get(
@@ -1456,7 +1471,7 @@ impl World<'_> {
         let verdict = if refs.is_empty() {
             None
         } else {
-            self.reader.predicate(&pred)?
+            evaluate(&pred)?
         };
         let mut out = vec![];
         for (dep, old) in seen {

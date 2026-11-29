@@ -328,7 +328,7 @@ fn capture(
     Ok((capture, current, recordings))
 }
 
-fn source_digest(capture: &CapturedSource, paths: &[PathBuf]) -> String {
+pub(crate) fn source_digest<T>(capture: &CapturedSource<T>, paths: &[PathBuf]) -> String {
     let mut hash = Sha1::new();
     let mut seen = BTreeSet::new();
     for wanted in paths.iter().chain(capture.members()) {
@@ -582,16 +582,35 @@ pub fn mark(options: &GateOptions<'_>) -> Result<()> {
 
 /// Pure advisory reminder for native prompt hooks; never writes the session mark.
 pub fn advisory_reminder(options: &GateOptions<'_>) -> Result<Option<String>> {
-    let base = read_mark(options.state_path)?;
-    let last = base.nudged_turn.into_iter().chain(options.nudged_at).max();
-    if last.is_some_and(|last| options.turns.saturating_sub(last) < 10) {
+    reminder_for_source(
+        options.state_path,
+        options.workspace,
+        options.turns,
+        options.nudged_at,
+        options.host,
+        || {
+            let (capture, _, _) = capture(options, false, None)?;
+            Ok(source_digest(&capture, options.paths))
+        },
+    )
+}
+
+/// A reminder compares the current source with the opening mark. The prompt
+/// reader can supply the capture it already checked for this same message.
+pub(crate) fn reminder_for_source(
+    state_path: &Path,
+    workspace: &Path,
+    turns: u64,
+    nudged_at: Option<u64>,
+    host: Option<&str>,
+    digest: impl FnOnce() -> Result<String>,
+) -> Result<Option<String>> {
+    let base = read_mark(state_path)?;
+    let last = base.nudged_turn.into_iter().chain(nudged_at).max();
+    if last.is_some_and(|last| turns.saturating_sub(last) < 10) {
         return Ok(None);
     }
-    let (capture, _, _) = capture(options, false, None)?;
-    if base.digest.as_deref() != Some(&source_digest(&capture, options.paths)) {
-        return Ok(None);
-    }
-    let now = tree_state(options.workspace);
+    let now = tree_state(workspace);
     let changed = match (&base.tree, &now) {
         (Some(was), Some(now)) => {
             let files = was
@@ -604,16 +623,19 @@ pub fn advisory_reminder(options: &GateOptions<'_>) -> Result<Option<String>> {
         }
         _ => 0,
     };
-    if changed == 0 && options.turns < 8 {
+    if changed == 0 && turns < 8 {
         return Ok(None);
     }
-    let record = match options.host {
+    if base.digest.as_deref() != Some(&digest()?) {
+        return Ok(None);
+    }
+    let record = match host {
         Some("claude") => "/kpopper:record",
         Some("codex") => "$record",
         _ => "`kpop add`",
     };
     let what = if changed == 0 {
-        format!("{} prompts in", options.turns)
+        format!("{} prompts in", turns)
     } else {
         format!(
             "{changed} file{} of the tree changed",
