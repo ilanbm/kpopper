@@ -59,6 +59,8 @@ Rule references are followed as dependencies. Structured rules are computed by t
 Lean core; legacy textual rules remain unevaluated. Search does not infer formulas from prose.
 
 The first default live search creates a private SQLite FTS5 index in the native cache.
+If the default cache cannot be written, the CLI tries a private per-user cache
+on the host. An explicit `KPOPPER_NATIVE_CACHE` always selects its own location.
 After a record write, the publisher refreshes changed index rows and affected calculations
 after releasing the record locks. Search verifies current inputs, including referenced
 local files edited outside kpopper. Frozen reads and searches with explicit source grants,

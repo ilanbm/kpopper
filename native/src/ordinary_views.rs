@@ -184,7 +184,8 @@ impl<'a> World<'a> {
         conflicts: &BTreeSet<String>,
         runtime: Option<&'a Runtime>,
     ) -> Result<Self> {
-        let reader = Reader::new(doc, runtime)?.with_layers(layers.clone(), conflicts.clone())?;
+        let reader =
+            Reader::inputs(doc, runtime)?.with_layers(layers.clone(), conflicts.clone())?;
         Self::from_reader(reader, None)
     }
 
@@ -2184,16 +2185,10 @@ impl Projection<'_> {
                 }
             }
             if fail.len() == problems_before && matches!(fields.get("rule"), Some(V::Map(_))) {
-                let result = R::compute(
-                    &self.base.reader.raw,
-                    &self.base.reader.ids,
-                    None,
-                    self.base.reader.program(),
-                );
-                if result["values"][id]["value"].is_null() {
-                    let reason = result["values"][id]["reason"]
+                let result = self.base.reader.calculation(id);
+                if result["value"].is_null() {
+                    let reason = result["reason"]
                         .as_str()
-                        .or_else(|| result["error"].as_str())
                         .unwrap_or("unavailable");
                     let finding = format!("{id}: rule cannot be computed: {reason}");
                     if blocked_text(body).is_empty() {

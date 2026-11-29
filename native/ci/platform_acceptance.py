@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import platform
+import sqlite3
 import subprocess
 import tempfile
 from pathlib import Path
@@ -36,10 +37,10 @@ def main():
     env = dict(os.environ, KPOPPER_NATIVE_CACHE=str(cache))
     commands = []
 
-    def run(name, argv, expect=True):
+    def run(name, argv, expect=True, *, environment=None):
         result = subprocess.run(
             [str(binary), "--workspace", str(workspace), *argv],
-            env=env,
+            env=env if environment is None else environment,
             text=True,
             encoding="utf-8",
             capture_output=True,
@@ -106,6 +107,32 @@ def main():
     recovery = run("08-recover-clean", ["recover", "--json"], expect=False)
     if recovery.returncode == 0:
         raise RuntimeError("recover unexpectedly reported work without a retained journal")
+
+    # Exercise the actual distributed command under a blocked default cache.
+    # Two independent processes must use the same complete index generation.
+    search = ["search", "p.hours", "--limit", "2"]
+    reference = run("09-uncached-search", ["--no-cache", *search]).stdout
+    per_user = os.environ.get("LOCALAPPDATA") if os.name == "nt" else None
+    with tempfile.TemporaryDirectory(prefix="kpop-native-private-", dir=per_user) as private:
+        blocked = Path(private) / "blocked"
+        blocked.write_text("occupied", encoding="utf-8")
+        isolated = dict(env, XDG_CACHE_HOME=str(blocked), XDG_RUNTIME_DIR=private,
+                        TMPDIR=private, TEMP=private, TMP=private, LOCALAPPDATA=private,
+                        KPOPPER_PROFILE_CACHE="1")
+        isolated.pop("KPOPPER_NATIVE_CACHE", None)
+        first = run("10-fallback-index", search, environment=isolated).stdout
+        indexes = list(Path(private).glob("*/search-v1/*.sqlite"))
+        if first != reference or len(indexes) != 1:
+            raise RuntimeError("fallback search must create one private index and preserve its output")
+        db = sqlite3.connect(indexes[0].as_uri() + "?mode=ro", uri=True)
+        try:
+            generation = db.execute("SELECT generation FROM head").fetchone()
+            repeated = run("11-repeated-search", search, environment=isolated).stdout
+            if (not generation or generation[0] < 1 or repeated != reference
+                    or db.execute("SELECT generation FROM head").fetchone() != generation):
+                raise RuntimeError("a repeated search must reuse the index generation")
+        finally:
+            db.close()
 
     files = {
         path.relative_to(binary.parent).as_posix(): digest(path)

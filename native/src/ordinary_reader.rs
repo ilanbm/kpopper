@@ -78,6 +78,13 @@ pub fn value_of(
     key: &str,
     program: Option<&Program>,
 ) -> Result<V> {
+    let body = raw.get(key).unwrap_or(&V::Null);
+    if !map(body)
+        .ok()
+        .is_some_and(|m| matches!(m.get("rule"), Some(V::Map(_))))
+    {
+        return O::stored_value(&ordinary(body), ids, key).finite_projection();
+    }
     O::value_of(&ordinary_map(raw), ids, key, program)?.finite_projection()
 }
 pub fn evaluate(
@@ -156,6 +163,16 @@ impl<'a> Reader<'a> {
     pub fn new(document: &V, runtime: Option<&'a Runtime>) -> Result<Self> {
         Self::from_ordinary(O::Reader::new(&ordinary(document), runtime)?)
     }
+    pub(crate) fn layered(
+        document: &V,
+        hypotheses: &Map,
+        conflicts: &BTreeSet<String>,
+        runtime: Option<&'a Runtime>,
+    ) -> Result<Self> {
+        let reader = O::Reader::inputs(&ordinary(document), runtime)?
+            .with_layers(ordinary_map(hypotheses), conflicts.clone())?;
+        Self::from_ordinary(reader)
+    }
     pub fn with_layers(
         self,
         hypotheses: Map,
@@ -187,7 +204,20 @@ impl<'a> Reader<'a> {
         &self.document
     }
     pub fn value(&self, key: &str) -> Result<V> {
+        if self
+            .raw
+            .get(key)
+            .and_then(|v| map(v).ok())
+            .is_some_and(|m| matches!(m.get("rule"), Some(V::Map(_))))
+        {
+            return V::from_json(&self.calculation(key)["value"]);
+        }
         value_of(&self.raw, &self.ids, key, self.program())
+    }
+    pub(crate) fn calculation(&self, key: &str) -> J {
+        self.evaluation
+            .calculation(key)
+            .unwrap_or_else(|| self.ordinary().calculation(key))
     }
     pub fn predicate(&self, pred: &V) -> Result<Option<bool>> {
         self.ordinary().predicate(&ordinary(pred))

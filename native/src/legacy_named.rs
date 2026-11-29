@@ -242,8 +242,7 @@ fn prepare_mode(
     }
     let original_hyp = document_of(&groups[&group])?;
     let under = layered(&base, &groups, &group)?;
-    let mut reader =
-        Reader::new(&under, runtime.as_ref())?.with_layers(groups.clone(), BTreeSet::new())?;
+    let mut reader = Reader::layered(&under, &groups, &BTreeSet::new(), runtime.as_ref())?;
     reader.for_action(action)?;
     let (normalized, notes) = reader.normalize(action)?;
     let notice = nearest_notice(&reader, &normalized, &document, &inventory)?;
@@ -488,8 +487,7 @@ fn prepare_mode(
     h.insert("document".into(), after_doc.clone());
     h.insert("doc".into(), after_doc);
     let after_under = layered(&base, &groups, &group)?;
-    let after_reader = Reader::new(&after_under, runtime.as_ref())?
-        .with_layers(groups.clone(), BTreeSet::new())?;
+    let after_reader = Reader::layered(&after_under, &groups, &BTreeSet::new(), runtime.as_ref())?;
     if kind == "set" {
         require(
             same_legacy(&after_reader.value(&id)?, field(&action, "value")?),

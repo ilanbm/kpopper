@@ -471,6 +471,33 @@ fn revision(open: &str) -> String {
 }
 
 #[test]
+fn public_conditions_preserve_each_judgments_declared_dependencies() {
+    let temp = fixture();
+    let root = temp.path();
+    for operand in ["p.a", "p.total"] {
+        let predicate = format!("{operand} > 0");
+        let record = json!({
+            "schema": {"deps":"rests_on", "snapshot":"seen", "predicate":"wrong_if"},
+            "known": {"p.a":{"v":1}, "p.total":{"rule":{"expr":"p.a + 1"}}},
+            "judgments": {
+                "d.declared":{"verdict":"claim","rests_on":[operand],"seen":{},"wrong_if":predicate},
+                "d.missing":{"verdict":"claim","rests_on":[],"seen":{},"wrong_if":predicate}
+            }
+        });
+        fs::write(root.join("GROUNDING.yaml"), serde_json::to_vec(&record).unwrap()).unwrap();
+        let rev = revision(&ok(command(root, "open").output().unwrap()));
+        let result = ok(command(root, "read")
+            .args(["--revision", &rev, "--ref", "conditions:/", "--tokens", "4000"])
+            .output().unwrap());
+        let read: J = serde_json::from_str(&result).unwrap();
+        let conditions = &read["value"];
+        assert_eq!(conditions["d.declared"]["executable"]["holds_on_current_values"], true);
+        assert_eq!(conditions["d.missing"]["executable"]["reason"], "undeclared_reference");
+        assert!(conditions["d.missing"]["executable"]["holds_on_current_values"].is_null());
+    }
+}
+
+#[test]
 fn public_context_reads_ordinary_sources_without_a_prior_open() {
     let temp = fixture();
     let root = temp.path();

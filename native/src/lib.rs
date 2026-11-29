@@ -170,6 +170,7 @@ pub mod public_pending;
 pub mod public_board;
 pub mod public_update;
 pub mod public_workspace;
+mod private_cache;
 pub mod publication_provider;
 mod python_identifiers;
 mod python_text;

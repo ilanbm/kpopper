@@ -30,6 +30,60 @@ fn packet(output: Output) -> Value {
     );
     serde_json::from_slice(&output.stdout).unwrap()
 }
+
+#[test]
+fn restricted_setup_reuses_the_same_cache_as_status_and_respects_an_explicit_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let resources = resources(root);
+    let blocked = root.join("blocked");
+    fs::write(&blocked, "this is a file").unwrap();
+    #[cfg(windows)]
+    let parent = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+    #[cfg(not(windows))]
+    let parent = root.to_owned();
+    let private_temp = tempfile::tempdir_in(parent).unwrap();
+    let private = private_temp.path().to_path_buf();
+    let run = |op: &[&str], explicit: bool| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_kpop"));
+        c.current_dir(root)
+            .arg("session")
+            .args(op)
+            .env_remove("KPOPPER_NATIVE_CACHE")
+            .env("KPOPPER_NATIVE_RESOURCES", &resources)
+            .env("XDG_CACHE_HOME", &blocked)
+            .env("XDG_RUNTIME_DIR", &private)
+            .env("TMPDIR", &private)
+            .env("TEMP", &private)
+            .env("TMP", &private)
+            .env("LOCALAPPDATA", &private);
+        if explicit {
+            c.env("KPOPPER_NATIVE_CACHE", &blocked);
+        }
+        c.output().unwrap()
+    };
+    assert!(!run(&["setup"], true).status.success());
+    let before = packet(run(&["status"], false));
+    assert_eq!(before["ready"], true);
+    assert_eq!(fs::read_dir(&private).unwrap().count(), 0);
+    let setup = packet(run(&["setup"], false));
+    let cache = Path::new(setup["runtime_cache"].as_str().unwrap());
+    assert!(
+        cache
+            .canonicalize()
+            .unwrap()
+            .starts_with(private.canonicalize().unwrap())
+    );
+    assert_eq!(
+        packet(run(&["status"], false))["runtime_cache"],
+        setup["runtime_cache"]
+    );
+    assert_eq!(
+        packet(run(&["setup", "--rebuild"], false))["runtime_cache"],
+        setup["runtime_cache"]
+    );
+    assert_eq!(fs::read(&blocked).unwrap(), b"this is a file");
+}
 fn resources(root: &Path) -> PathBuf {
     let target = kpop_native::reasoning_runtime::target_name().unwrap();
     let resources = root.join("resources");
