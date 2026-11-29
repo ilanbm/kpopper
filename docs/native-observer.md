@@ -27,6 +27,8 @@ The CLI returns JSON with `schema: observer/v1` and the command result under `va
 
 Routine successful maintenance and receipts stay quiet. One positive delegation notice is emitted per session epoch. Missing observer with recoverable pending events produces a bootstrap notice. Blockers or findings that need attention use the existing delivery route; notices do not include source snippets and are deduplicated by fingerprint/epoch.
 
+`observer submit --compact` shortens the applied reply by omitting its embedded mutation proof body. The source and receipt identifiers and diagnostics remain in the reply. The writer keeps the complete receipt for `kpop ingest status --event-id ID`, using the raw `value.receipt.event_id` from the submit reply. Non-applied replies keep their full detail.
+
 ## Time, recovery and pending work
 
 The observer stops after 30 minutes or 36 consecutive empty waits, whichever comes first. A claim wait is bounded to 50 seconds. Pending events survive budget exhaustion, process exit, disable and rollback. Recovery is offered at most once per 30-minute epoch and at most twice per observed session-hour. These limits bound waiting and recovery; they do not guarantee that an idle primary will wake or recover immediately.

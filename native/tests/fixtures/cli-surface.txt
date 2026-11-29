@@ -113,7 +113,7 @@ kpop observer release --observer= --primary= --record= --state-dir=
 kpop observer requeue --event-ids= --primary= --record= --state-dir=
 kpop observer retry --event-ids= --primary= --prior-attempt= --record= --state-dir=
 kpop observer status --primary= --record= --state-dir=
-kpop observer submit --attempt= --claim-file= --event-ids= --record= --report= --state-dir=
+kpop observer submit --attempt= --claim-file= --compact --event-ids= --record= --report= --state-dir=
 kpop open --budget= --chars= --from= --history --profile=
 kpop page --brief= --checks --open --out= --profile= --tree --verify
 kpop pending

@@ -93,6 +93,9 @@ pub struct Submit {
     pub report: PathBuf,
     #[arg(long)]
     pub attempt: u32,
+    /// Omit the embedded proof body from an applied reply. The full receipt stays on disk.
+    #[arg(long)]
+    pub compact: bool,
 }
 #[derive(Clone, Debug, Args)]
 pub struct Prepared {
@@ -159,6 +162,18 @@ fn failure(error: impl ToString) -> Output {
         stderr: String::new(),
         code: 2,
     }
+}
+
+fn submit_reply(mut completion: C::Completion, compact: bool) -> Result<Value> {
+    if compact
+        && completion.outcome == C::Outcome::Applied
+        && let Some(receipt) = completion.receipt.as_mut()
+        && receipt.get("state").and_then(Value::as_str) == Some("applied")
+        && let Some(mutation) = receipt.get_mut("mutation").and_then(Value::as_object_mut)
+    {
+        mutation.remove("receipt");
+    }
+    Ok(serde_json::to_value(completion)?)
 }
 fn selected_record(options: &CommandOptions, cwd: &Path) -> Result<PathBuf> {
     Ok(crate::ingestion_orchestration::selected_record(options.record.as_deref(), cwd)?.0)
@@ -542,7 +557,7 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
             verify_live_attestation(&selected, cwd, &a.primary, &a.observer)?;
             let claim = selected.claim(&a.primary, &a.observer, a.wait_seconds)?;
             if let Some(ref c) = claim {
-                let mut path = store(options, cwd)?.path.clone();
+                let mut path = selected.path.clone();
                 path.set_file_name(format!("claim-{}.json", c.token));
                 private_json(&path, &serde_json::to_value(c)?)?;
                 json!({"claim":c,"claim_file":path})
@@ -632,7 +647,7 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
                     &claim.token,
                 )?;
             }
-            serde_json::to_value(result)?
+            submit_reply(result, a.compact)?
         }
         Command::Prepared(a) => serde_json::to_value(store(options, cwd)?.prepared(
             &a.primary,
@@ -985,6 +1000,48 @@ fn notice(event: &str, text: &str) -> Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_submit_keeps_the_applied_receipt_identity_and_diagnostics() {
+        let completion = C::Completion {
+            event_ids: vec!["source-event".into()],
+            outcome: C::Outcome::Applied,
+            receipt: Some(json!({
+                "state": "applied", "event_id": "writer-event", "source_sha256": "source-digest",
+                "diagnostics": ["inspect affected judgment"],
+                "mutation": {"operation": "write", "digest": "proof-digest", "receipt": {"steps": [1, 2]}}
+            })),
+            reason: None,
+        };
+        let full = submit_reply(completion.clone(), false).unwrap();
+        let compact = submit_reply(completion, true).unwrap();
+        let mut expected = full.clone();
+        let proof = expected["receipt"]["mutation"]
+            .as_object_mut()
+            .unwrap()
+            .remove("receipt");
+        assert!(proof.is_some());
+        assert_eq!(compact, expected);
+        assert!(full["receipt"]["mutation"]["receipt"].is_object());
+    }
+
+    #[test]
+    fn compact_submit_preserves_non_applied_and_conflicting_receipts() {
+        for outcome in [C::Outcome::NeedsPrimary, C::Outcome::Applied] {
+            let completion = C::Completion {
+                event_ids: vec!["source-event".into()],
+                outcome,
+                receipt: Some(
+                    json!({"state": "needs_primary", "mutation": {"receipt": {"details": "reconcile"}}}),
+                ),
+                reason: Some("writer requires attention".into()),
+            };
+            assert_eq!(
+                submit_reply(completion.clone(), true).unwrap(),
+                submit_reply(completion, false).unwrap()
+            );
+        }
+    }
     fn event(id: &str, chunk_index: u32, chunk_count: u32, text: &str) -> C::Event {
         C::Event {
             id: id.into(),
