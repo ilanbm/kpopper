@@ -117,7 +117,8 @@ def main():
         blocked = Path(private) / "blocked"
         blocked.write_text("occupied", encoding="utf-8")
         isolated = dict(env, XDG_CACHE_HOME=str(blocked), XDG_RUNTIME_DIR=private,
-                        TMPDIR=private, TEMP=private, TMP=private, LOCALAPPDATA=private)
+                        TMPDIR=private, TEMP=private, TMP=private, LOCALAPPDATA=private,
+                        KPOPPER_PROFILE_CACHE="1")
         isolated.pop("KPOPPER_NATIVE_CACHE", None)
         first = run("10-fallback-index", search, environment=isolated).stdout
         indexes = list(Path(private).glob("*/search-v1/*.sqlite"))

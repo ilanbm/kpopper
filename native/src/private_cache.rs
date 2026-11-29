@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Access {
     Existing,
     Inspect,
@@ -24,10 +24,14 @@ pub(crate) fn fallback(access: Access) -> Option<PathBuf> {
     #[cfg(windows)]
     let bases = std::iter::once(crate::session_activity::temporary_directory())
         .chain(env::var_os("LOCALAPPDATA").map(PathBuf::from));
-    bases
+    let selected = bases
         .filter(|base| base.is_absolute())
         .filter_map(|base| base.canonicalize().ok())
-        .find_map(|base| private_child(&base, access))
+        .find_map(|base| private_child(&base, access));
+    if env::var_os("KPOPPER_PROFILE_CACHE").is_some() {
+        eprintln!("Private native cache ({access:?}): {selected:?}");
+    }
+    selected
 }
 
 #[cfg(unix)]
@@ -100,15 +104,24 @@ fn private_child(base: &Path, access: Access) -> Option<PathBuf> {
             "KPOPPER_CACHE_CREATE",
             if access == Access::Create { "1" } else { "0" },
         );
-    let (status, _) = crate::reasoning_runtime::run_command_bounded_with_status(
+    let checked = crate::reasoning_runtime::run_command_capture(
         &mut command,
         Vec::new(),
         std::time::Duration::from_secs(8),
         16 * 1024,
-    )
-    .ok()?;
-    if !status.success() {
-        return None;
+    );
+    match checked {
+        Ok(result) if result.status.success() => {}
+        result => {
+            if env::var_os("KPOPPER_PROFILE_CACHE").is_some() {
+                let reason = match result {
+                    Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+                    Err(error) => error.to_string(),
+                };
+                eprintln!("Private cache unavailable: {reason}");
+            }
+            return None;
+        }
     }
     if access == Access::Create {
         tempfile::tempfile_in(&dir).ok()?;
