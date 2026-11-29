@@ -729,10 +729,7 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
         .and_then(Value::as_str)
         .filter(|e| !e.is_empty() && e.len() <= 64 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
         .unwrap_or("SessionStart");
-    let Ok((record, _, _)) = crate::ingestion_orchestration::selected_record(None, cwd) else {
-        return silent();
-    };
-    let Ok(Some(store)) = Store::existing(&record, None, cwd) else {
+    let Ok(Some(store)) = Store::for_workspace_hook(cwd) else {
         return silent();
     };
     let Ok(status) = store.status(primary) else {

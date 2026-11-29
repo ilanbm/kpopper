@@ -99,6 +99,19 @@ fn secure_file(path: &Path) -> Result<()> {
 }
 
 impl Store {
+    /// Hooks inspect the selected record without reserving a writer or creating
+    /// project state. Explicit observer submissions still use the normal writer.
+    pub(crate) fn for_workspace_hook(cwd: &Path) -> Result<Option<Self>> {
+        if !I::default_state_root()?.is_dir() {
+            return Ok(None);
+        }
+        let records = crate::public_workspace::records(cwd)?;
+        match records.as_slice() {
+            [record] if record.is_file() => Self::existing(record, None, cwd),
+            _ => Ok(None),
+        }
+    }
+
     pub fn create(record: &Path, state_dir: Option<&Path>, cwd: &Path) -> Result<Self> {
         let layout = Layout::create_from(record, state_dir, cwd)?;
         Self::from_layout(layout, true)

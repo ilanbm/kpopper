@@ -157,6 +157,31 @@ impl Fixture {
 }
 
 #[test]
+fn hook_in_a_never_enabled_workspace_creates_no_project_or_observer_state() {
+    let fixture = Fixture::new();
+    let work = tempfile::tempdir().unwrap();
+    let state = fixture.work.path().join("state");
+    assert!(state.join("kpopper/ingestion").is_dir());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kpop"))
+        .args(["observer", "hook"])
+        .current_dir(work.path())
+        .env("XDG_STATE_HOME", state)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"session_id":"new","hook_event_name":"SessionStart"}"#)
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success() && output.stdout.is_empty());
+    assert_eq!(fs::read_dir(work.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn registration_finds_a_unique_native_rollout_for_each_session_id() {
     let f = Fixture::new();
     let day = f.work.path().join("home/sessions/2026/11/30");
