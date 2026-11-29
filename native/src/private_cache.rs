@@ -190,33 +190,39 @@ mod tests {
 
 #[cfg(all(test, windows))]
 #[test]
-fn a_cache_with_an_extra_read_grant_is_not_reused() {
+fn owner_rights_on_the_parent_allows_reuse_but_an_extra_reader_does_not() {
     let personal = PathBuf::from(env::var_os("LOCALAPPDATA").unwrap());
     let base = tempfile::tempdir_in(personal).unwrap();
     let base = base.path().canonicalize().unwrap();
-    let private = private_child(&base, Access::Create).expect("create a protected user-only cache");
-    assert_eq!(
-        private_child(&base, Access::Existing),
-        Some(private.clone())
-    );
     let shell = PathBuf::from(env::var_os("SystemRoot").unwrap())
         .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let script = r#"
         $ErrorActionPreference = 'Stop'
         $dir = [IO.DirectoryInfo]::new($env:KPOPPER_TEST_CACHE_ACL)
         $acl = $dir.GetAccessControl()
-        $everyone = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
-        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($everyone, 'Read', 'Allow'))
+        $principal = [Security.Principal.SecurityIdentifier]::new($env:KPOPPER_TEST_TRUSTEE)
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($principal, $env:KPOPPER_TEST_RIGHTS, 'Allow'))
         $dir.SetAccessControl($acl)
     "#;
-    assert!(
-        std::process::Command::new(shell)
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .env("KPOPPER_TEST_CACHE_ACL", framework_path(&private).unwrap())
-            .status()
-            .unwrap()
-            .success()
+    let grant = |target: &Path, trustee: &str, rights: &str| {
+        assert!(
+            std::process::Command::new(&shell)
+                .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .env("KPOPPER_TEST_CACHE_ACL", framework_path(target).unwrap())
+                .env("KPOPPER_TEST_TRUSTEE", trustee)
+                .env("KPOPPER_TEST_RIGHTS", rights)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    grant(&base, "S-1-3-4", "FullControl");
+    let private = private_child(&base, Access::Create).expect("create a protected user-only cache");
+    assert_eq!(
+        private_child(&base, Access::Existing),
+        Some(private.clone())
     );
+    grant(&private, "S-1-1-0", "Read");
     assert!(private_child(&base, Access::Existing).is_none());
     assert!(private_child(&base, Access::Create).is_none());
 }

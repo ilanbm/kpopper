@@ -1,6 +1,11 @@
 # The fallback contains private record data. Create its security descriptor
 # atomically and accept an existing directory only with the same user-only DACL.
 $ErrorActionPreference = 'Stop'
+function TrusteeSid($ace, $owner) {
+    # OWNER RIGHTS is the owner of this specific object (MS-DTYP 2.4.2.4).
+    if ($ace.SecurityIdentifier.Value -eq 'S-1-3-4') { return $owner.Value }
+    return $ace.SecurityIdentifier.Value
+}
 try {
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
     $trusted = @($sid.Value, 'S-1-5-18', 'S-1-5-32-544')
@@ -27,7 +32,7 @@ try {
             if ($ace.AceType.Equals([Security.AccessControl.AceType]::AccessDenied)) { continue }
             if (-not $ace.AceType.Equals([Security.AccessControl.AceType]::AccessAllowed)) { throw ('unsupported parent ACE: ' + $ace.AceType) }
             # Windows PowerShell 5 cannot apply bitwise operators to byte-backed AceFlags.
-            if ($ace.SecurityIdentifier.Value -in $trusted -or
+            if ((TrusteeSid $ace $raw.Owner) -in $trusted -or
                 $ace.AceFlags.HasFlag([Security.AccessControl.AceFlags]::InheritOnly)) { continue }
             # DELETE_CHILD, DELETE, WRITE_DAC, WRITE_OWNER, GENERIC_WRITE/ALL
             # and write attributes can replace or redirect a protected child.
@@ -56,7 +61,7 @@ try {
         $null -eq $raw.DiscretionaryAcl -or $raw.DiscretionaryAcl.Count -ne 1) { throw 'cache owner or protected DACL does not match' }
     $ace = $raw.DiscretionaryAcl[0]
     $flags = [Security.AccessControl.AceFlags]'ContainerInherit,ObjectInherit'
-    if (-not $ace.AceType.Equals([Security.AccessControl.AceType]::AccessAllowed) -or $ace.SecurityIdentifier.Value -ne $sid.Value -or
+    if (-not $ace.AceType.Equals([Security.AccessControl.AceType]::AccessAllowed) -or (TrusteeSid $ace $raw.Owner) -ne $sid.Value -or
         -not $ace.AceFlags.Equals($flags) -or $ace.AccessMask -ne [int][Security.AccessControl.FileSystemRights]::FullControl) { throw 'cache ACE is not the expected user-only grant' }
     exit 0
 } catch {
