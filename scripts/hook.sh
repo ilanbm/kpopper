@@ -27,6 +27,7 @@ fi
 case "$SCRIPT" in
   session_start.py) set -- session-start "$@" ;;
   ingestion_hooks.py) set -- ingestion-hook "$@" ;;
+  observer_hook.py) set -- observer hook "$@" ;;
   followups_hook.py) set -- _hook followups "$@" ;;
   watch_hook.py) set -- _hook watch "$@" ;;
   ground_hook.py) set -- _hook ground "$@" ;;

@@ -94,3 +94,8 @@ A plain project hook does not receive `$PLUGIN_ROOT`. Keep the existing record o
 record pointer in place; do not migrate it for this adapter. Desktop/IDE client behavior should
 be validated in the actual client. Native task messaging is a host capability; a host without
 that messaging tool does not gain it by installing these hooks.
+
+The [experimental native observer](../../docs/native-observer.md) is opt-in per record.
+Its command hooks remain silent until enabled; enabling it delegates routine retention
+to an attested native child while preserving the primary's task and existing write authority.
+Read the operating limits and disable/recovery instructions before enabling it.

@@ -1,0 +1,345 @@
+use kpop_native::public_observer;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::PathBuf,
+    process::{Command, Stdio},
+};
+
+struct Fixture {
+    work: tempfile::TempDir,
+    transcript: PathBuf,
+    child: PathBuf,
+}
+impl Fixture {
+    fn new() -> Self {
+        Self::setup(false)
+    }
+    fn setup(registered: bool) -> Self {
+        let work = tempfile::tempdir().unwrap();
+        fs::write(
+            work.path().join("GROUNDING.yaml"),
+            "known:\n  seed: {v: 1}\n",
+        )
+        .unwrap();
+        let sessions = work.path().join("home/sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        let transcript = sessions.join("rollout-primary.jsonl");
+        let child = sessions.join("rollout-observer.jsonl");
+        fs::write(&transcript, format!("{}\n", json!({"type":"session_meta","payload":{"id":"primary","model_provider":"openai","source":"cli"}}))).unwrap();
+        fs::write(&child, format!("{}\n{}\n",
+            json!({"type":"session_meta","payload":{"id":"observer","model_provider":"openai","source":{"subagent":{"thread_spawn":{"parent_thread_id":"primary"}}}}}),
+            json!({"type":"turn_context","payload":{"model":"gpt-6-luna","effort":"high"}}))).unwrap();
+        let f = Self {
+            work,
+            transcript,
+            child,
+        };
+        f.append("First durable fixture fact.");
+        f.run(
+            &[
+                "enable",
+                "--authority-ref",
+                "disposable fixture authorization",
+            ],
+            None,
+            true,
+        );
+        if registered {
+            f.register();
+        }
+        f.hook();
+        f
+    }
+    fn append(&self, text: &str) {
+        writeln!(fs::OpenOptions::new().append(true).open(&self.transcript).unwrap(), "{}",
+            json!({"type":"response_item","timestamp":"2026-10-27T10:00:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}})).unwrap();
+    }
+    fn run(&self, args: &[&str], input: Option<Value>, success: bool) -> Value {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_kpop"))
+            .arg("observer")
+            .args(args)
+            .current_dir(self.work.path())
+            .env("CODEX_HOME", self.work.path().join("home"))
+            .env("XDG_STATE_HOME", self.work.path().join("state"))
+            .env("TMPDIR", self.work.path())
+            .env_remove("CODEX_THREAD_ID")
+            .env_remove("KPOPPER_AGENT_SESSION")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if let Some(input) = input {
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.to_string().as_bytes())
+                .unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(
+            out.status.success(),
+            success,
+            "{args:?}: {} {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if out.stdout.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&out.stdout).unwrap()
+        }
+    }
+    fn hook(&self) -> Value {
+        self.run(&["hook"], Some(json!({"session_id":"primary","transcript_path":self.transcript,"hook_event_name":"SessionStart","source":"startup"})), true)
+    }
+    fn status(&self) -> Value {
+        self.run(&["status", "--primary", "primary"], None, true)["value"].clone()
+    }
+    fn register(&self) {
+        self.run(
+            &[
+                "register",
+                "--primary",
+                "primary",
+                "--observer",
+                "observer",
+                "--primary-rollout",
+                self.transcript.to_str().unwrap(),
+                "--observer-rollout",
+                self.child.to_str().unwrap(),
+                "--effort",
+                "high",
+            ],
+            None,
+            true,
+        );
+    }
+    fn claim(&self) -> Value {
+        self.run(
+            &[
+                "claim",
+                "--primary",
+                "primary",
+                "--observer",
+                "observer",
+                "--wait-seconds",
+                "0",
+            ],
+            None,
+            true,
+        )["value"]
+            .clone()
+    }
+    fn complete(&self, claimed: &Value, outcome: &str) {
+        let ids = claimed["claim"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        let mut args = vec![
+            "complete",
+            "--claim-file",
+            claimed["claim_file"].as_str().unwrap(),
+            "--outcome",
+            outcome,
+            "--reason",
+            "fixture disposition",
+            "--event-ids",
+        ];
+        args.extend(ids);
+        self.run(&args, None, true);
+    }
+}
+
+#[test]
+fn live_attestation_failure_revokes_registration_and_offers_recovery() {
+    let f = Fixture::setup(true);
+    writeln!(
+        fs::OpenOptions::new().append(true).open(&f.child).unwrap(),
+        "{}",
+        json!({"type":"turn_context","payload":{"model":"gpt-5-mini","effort":"high"}})
+    )
+    .unwrap();
+    f.run(
+        &[
+            "claim",
+            "--primary",
+            "primary",
+            "--observer",
+            "observer",
+            "--wait-seconds",
+            "0",
+        ],
+        None,
+        false,
+    );
+    let status = f.status();
+    assert_eq!(status["registration"], Value::Null);
+    assert_eq!(status["blocker"], "observer_attestation_failed");
+    assert_eq!(status["bootstrap_required"], true);
+    assert_eq!(status["pending_events"], 1);
+    let text = f.hook().to_string();
+    assert!(text.contains("attestation failed"), "{text}");
+    assert!(!text.contains("delegated to the attested native observer"));
+}
+
+#[test]
+fn terminal_needs_primary_can_be_requeued_without_hiding_pending_bootstrap() {
+    let f = Fixture::setup(true);
+    let claimed = f.claim();
+    f.complete(&claimed, "needs_primary");
+    let id = claimed["claim"]["events"][0]["id"].as_str().unwrap();
+    f.run(
+        &["requeue", "--primary", "primary", "--event-ids", id],
+        None,
+        true,
+    );
+    assert_eq!(f.status()["pending_events"], 1);
+    let claimed = f.claim();
+    f.complete(&claimed, "needs_primary");
+    f.run(
+        &["release", "--primary", "primary", "--observer", "observer"],
+        None,
+        true,
+    );
+    f.append("Second independent fixture fact.");
+    let text = f.hook().to_string();
+    assert!(text.contains("bootstrap or recover"), "{text}");
+    assert!(text.contains("completion reason"), "{text}");
+}
+
+#[test]
+fn claims_are_cleaned_when_their_events_drain_even_with_new_pending_events() {
+    let f = Fixture::setup(true);
+    let claimed = f.claim();
+    f.append("A later event outside the issued claim.");
+    f.hook();
+    f.complete(&claimed, "quiet");
+    assert!(!std::path::Path::new(claimed["claim_file"].as_str().unwrap()).exists());
+    assert_eq!(f.status()["pending_events"], 1);
+}
+
+#[test]
+fn purge_cleans_unchanged_claims_and_reports_changed_inputs_without_wedging() {
+    let f = Fixture::setup(true);
+    let claimed = f.claim();
+    let claim_path = PathBuf::from(claimed["claim_file"].as_str().unwrap());
+    let report = claim_path.with_file_name("report.json");
+    let id = claimed["claim"]["events"][0]["id"].as_str().unwrap();
+    fs::write(&report, json!({"report":{"privacy":false,"shareability":"project"},"selections":[{"event_id":id,"quote":"First durable fixture fact."}]}).to_string()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&report, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    f.run(
+        &[
+            "submit",
+            "--claim-file",
+            claim_path.to_str().unwrap(),
+            "--event-ids",
+            id,
+            "--attempt",
+            "0",
+            "--report",
+            report.to_str().unwrap(),
+        ],
+        None,
+        false,
+    );
+    fs::write(&report, "changed after the rejected submission").unwrap();
+    f.run(&["disable"], None, true);
+    let result = f.run(
+        &[
+            "purge",
+            "--primary",
+            "primary",
+            "--confirm-session",
+            "primary",
+        ],
+        None,
+        true,
+    );
+    assert_eq!(result["value"]["purged"], true);
+    assert_eq!(result["value"]["cleanup_complete"], false);
+    assert_eq!(result["value"]["cleanup"]["preserved_changed"], 1);
+    assert!(!claim_path.exists());
+    assert!(report.exists());
+    assert_eq!(f.status()["pending_events"], 0);
+    f.run(
+        &[
+            "purge",
+            "--primary",
+            "primary",
+            "--confirm-session",
+            "primary",
+        ],
+        None,
+        true,
+    );
+}
+
+#[test]
+fn capture_uses_remaining_capacity_instead_of_rejecting_a_large_batch() {
+    let f = Fixture::new();
+    let offset = f.status()["cursor"]["offset"].as_u64().unwrap();
+    for n in 0..1100 {
+        f.append(&format!("Bounded backlog fact {n}."));
+    }
+    f.hook();
+    let status = f.status();
+    assert_eq!(status["pending_events"], 1024);
+    assert!(status["cursor"]["offset"].as_u64().unwrap() > offset);
+    assert!(
+        status["blocker"]
+            .as_str()
+            .unwrap()
+            .contains("capacity reached")
+    );
+    f.run(&["disable"], None, true);
+    f.append("Excluded disabled interval.");
+    f.run(
+        &[
+            "enable",
+            "--authority-ref",
+            "disposable fixture authorization",
+        ],
+        None,
+        true,
+    );
+    let warning = f.hook().to_string();
+    assert!(warning.contains("excluded transcript"), "{warning}");
+    let gap = f.status()["capture_gap"].clone();
+    assert!(gap.is_object(), "{gap}");
+    assert_eq!(f.status()["pending_events"], 1024);
+    f.hook();
+    assert_eq!(f.status()["capture_gap"], gap);
+}
+
+#[test]
+fn agent_hook_is_rejected_before_bad_transcript_path_is_opened() {
+    let payload = serde_json::json!({
+        "session_id": "primary-session",
+        "agent_id": "child",
+        "transcript_path": "/this/path/must/not/be/opened"
+    });
+    let output = public_observer::hook(&payload, std::path::Path::new("/tmp"));
+    assert_eq!(output.stdout, "");
+    assert_eq!(output.code, 0);
+}
+
+#[test]
+fn agent_type_hook_is_rejected_before_bad_transcript_path_is_opened() {
+    let payload = serde_json::json!({
+        "session_id": "primary-session",
+        "agent_type": "worker",
+        "transcript_path": "/this/path/must/not/be/opened"
+    });
+    let output = public_observer::hook(&payload, std::path::Path::new("/tmp"));
+    assert_eq!(output.stdout, "");
+}

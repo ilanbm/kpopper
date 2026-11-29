@@ -320,7 +320,7 @@ fn canonical_grounding_read(payload: &Value) -> bool {
     }
 }
 
-fn handoff_context(payload: &Value, mode: ReadMode) -> Result<String> {
+fn handoff_context(payload: &Value, mode: ReadMode, host: Option<&str>) -> Result<String> {
     if canonical_grounding_read(payload) {
         return Ok(String::new());
     }
@@ -330,6 +330,11 @@ fn handoff_context(payload: &Value, mode: ReadMode) -> Result<String> {
     else {
         return Ok(String::new());
     };
+    if host == Some("codex") && let Some(cwd) = payload["cwd"].as_str() {
+        if crate::observer_guidance::owns_retention(Path::new(cwd), sid) {
+            return Ok(String::new());
+        }
+    }
     let tmp = session_activity::temporary_directory();
     let turn = payload["turn_id"]
         .as_str()
@@ -390,7 +395,7 @@ pub fn context(payload: &Value, host: Option<&str>, mode: ReadMode, event: &str)
     }
     // Missing task identity is quiet, not a full assessment on every tool.
     if event == "PostToolUse" {
-        let text = handoff_context(payload, mode).unwrap_or_default();
+        let text = handoff_context(payload, mode, host).unwrap_or_default();
         return Ok(Output {
             text: if text.is_empty() {
                 text

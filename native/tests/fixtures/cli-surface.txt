@@ -100,6 +100,20 @@ kpop knowledge materialize --out= --ref=
 kpop knowledge status
 kpop map --deep
 kpop mark --host= --nudged-at= --session= --turns=
+kpop observer --record= --state-dir=
+kpop observer acknowledge-captured --attempt= --event-ids= --primary= --record= --state-dir=
+kpop observer claim --observer= --primary= --record= --state-dir= --wait-seconds=
+kpop observer complete --claim-file= --event-ids= --outcome= --reason= --record= --state-dir=
+kpop observer disable --record= --state-dir=
+kpop observer enable --authority-ref= --record= --state-dir=
+kpop observer prepared --attempt= --event-ids= --primary= --record= --state-dir=
+kpop observer purge --confirm-session= --primary= --record= --state-dir=
+kpop observer register --effort= --observer-rollout= --observer= --primary-rollout= --primary= --record= --state-dir=
+kpop observer release --observer= --primary= --record= --state-dir=
+kpop observer requeue --event-ids= --primary= --record= --state-dir=
+kpop observer retry --event-ids= --primary= --prior-attempt= --record= --state-dir=
+kpop observer status --primary= --record= --state-dir=
+kpop observer submit --attempt= --claim-file= --event-ids= --record= --report= --state-dir=
 kpop open --budget= --chars= --from= --history --profile=
 kpop page --brief= --checks --open --out= --profile= --tree --verify
 kpop pending

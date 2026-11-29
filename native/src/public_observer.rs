@@ -1,0 +1,1138 @@
+//! Public runtime adapter for the opt-in native observer inbox.
+use crate::{Error, Result, observer_contract as C, observer_store::Store};
+use clap::{Args, Subcommand};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, Args)]
+pub struct CommandOptions {
+    #[arg(long, global = true)]
+    pub record: Option<PathBuf>,
+    #[arg(long, global = true)]
+    pub state_dir: Option<PathBuf>,
+    #[arg(long, global = true, hide = true)]
+    pub test_state_dir: bool,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Clone, Debug, Subcommand)]
+pub enum Command {
+    Enable(Enable),
+    Disable,
+    Status(Status),
+    Register(Register),
+    Claim(ClaimArgs),
+    Complete(Complete),
+    Submit(Submit),
+    Prepared(Prepared),
+    Retry(Retry),
+    Requeue(Requeue),
+    AcknowledgeCaptured(Prepared),
+    Release(Release),
+    Purge(Purge),
+    #[command(hide = true)]
+    Hook(HookOptions),
+}
+#[derive(Clone, Debug, Args)]
+pub struct HookOptions {}
+#[derive(Clone, Debug, Args)]
+pub struct Enable {
+    #[arg(long)]
+    pub authority_ref: String,
+}
+#[derive(Clone, Debug, Args)]
+pub struct Status {
+    #[arg(long)]
+    pub primary: String,
+}
+#[derive(Clone, Debug, Args)]
+pub struct Register {
+    #[arg(long)]
+    pub primary: String,
+    #[arg(long)]
+    pub observer: String,
+    #[arg(long)]
+    pub primary_rollout: PathBuf,
+    #[arg(long)]
+    pub observer_rollout: PathBuf,
+    #[arg(long)]
+    pub effort: String,
+}
+#[derive(Clone, Debug, Args)]
+pub struct ClaimArgs {
+    #[arg(long)]
+    pub primary: String,
+    #[arg(long)]
+    pub observer: String,
+    #[arg(long, default_value_t = 50.0)]
+    pub wait_seconds: f64,
+}
+#[derive(Clone, Debug, Args)]
+pub struct Complete {
+    #[arg(long)]
+    pub claim_file: PathBuf,
+    #[arg(long = "event-ids", required = true, num_args = 1..)]
+    pub event_ids: Vec<String>,
+    #[arg(long, value_parser = ["quiet", "needs_primary"])]
+    pub outcome: String,
+    #[arg(long)]
+    pub reason: String,
+}
+#[derive(Clone, Debug, Args)]
+pub struct Submit {
+    #[arg(long)]
+    pub claim_file: PathBuf,
+    #[arg(long = "event-ids", required = true, num_args = 1..)]
+    pub event_ids: Vec<String>,
+    #[arg(long)]
+    pub report: PathBuf,
+    #[arg(long)]
+    pub attempt: u32,
+}
+#[derive(Clone, Debug, Args)]
+pub struct Prepared {
+    #[arg(long)]
+    pub primary: String,
+    #[arg(long = "event-ids", required = true, num_args = 1..)]
+    pub event_ids: Vec<String>,
+    #[arg(long)]
+    pub attempt: u32,
+}
+#[derive(Clone, Debug, Args)]
+pub struct Retry {
+    #[arg(long)]
+    pub primary: String,
+    #[arg(long = "event-ids", required = true, num_args = 1..)]
+    pub event_ids: Vec<String>,
+    #[arg(long)]
+    pub prior_attempt: u32,
+}
+#[derive(Clone, Debug, Args)]
+pub struct Requeue {
+    #[arg(long)]
+    pub primary: String,
+    #[arg(long = "event-ids", required = true, num_args = 1..)]
+    pub event_ids: Vec<String>,
+}
+#[derive(Clone, Debug, Args)]
+pub struct Release {
+    #[arg(long)]
+    pub primary: String,
+    #[arg(long)]
+    pub observer: String,
+}
+#[derive(Clone, Debug, Args)]
+pub struct Purge {
+    #[arg(long)]
+    pub primary: String,
+    #[arg(long)]
+    pub confirm_session: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Output {
+    pub stdout: String,
+    pub stderr: String,
+    pub code: i32,
+}
+fn json_out(value: &Value) -> Result<Output> {
+    Ok(Output {
+        stdout: format!(
+            "{}\n",
+            serde_json::to_string(&json!({"schema": C::SCHEMA, "value": value}))?
+        ),
+        stderr: String::new(),
+        code: 0,
+    })
+}
+fn failure(error: impl ToString) -> Output {
+    Output {
+        stdout: format!(
+            "{}\n",
+            json!({"schema":C::SCHEMA,"error":error.to_string()})
+        ),
+        stderr: String::new(),
+        code: 2,
+    }
+}
+fn selected_record(options: &CommandOptions, cwd: &Path) -> Result<PathBuf> {
+    Ok(crate::ingestion_orchestration::selected_record(options.record.as_deref(), cwd)?.0)
+}
+fn store(options: &CommandOptions, cwd: &Path) -> Result<Store> {
+    Store::create(
+        &selected_record(options, cwd)?,
+        options.state_dir.as_deref(),
+        cwd,
+    )
+}
+fn absolute(cwd: &Path, path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    }
+}
+fn read_json(path: &Path) -> Result<Value> {
+    Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+fn private_read(store: &Store, cwd: &Path, path: &Path) -> Result<Value> {
+    let path = absolute(cwd, path);
+    let root = store
+        .path
+        .parent()
+        .ok_or_else(|| Error("observer state has no parent".into()))?
+        .canonicalize()?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error("private input needs a parent".into()))?
+        .canonicalize()?;
+    C::check(
+        parent.starts_with(&root),
+        "claim and report files must be inside private observer state",
+    )?;
+    let meta = fs::symlink_metadata(&path)?;
+    C::check(
+        meta.file_type().is_file(),
+        "claim and report inputs must be regular files, not symlinks",
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        C::check(
+            meta.permissions().mode() & 0o077 == 0,
+            "claim and report files must be private",
+        )?;
+    }
+    read_json(&path)
+}
+fn private_json(path: &Path, value: &Value) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error("state file needs a parent directory".into()))?;
+    fs::create_dir_all(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let _ = fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(parent);
+    }
+    if let Ok(metadata) = fs::symlink_metadata(path) {
+        C::check(
+            metadata.file_type().is_file(),
+            "private state output must be a regular file, not a symlink",
+        )?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)?;
+        f.set_permissions(fs::Permissions::from_mode(0o600))?;
+        serde_json::to_writer(&mut f, value)?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, serde_json::to_vec(value)?)?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LiveAttestation {
+    primary_rollout: PathBuf,
+    observer_rollout: PathBuf,
+    metadata_sha256: String,
+    registration_sha256: String,
+}
+fn attestation_path(store: &Store, primary: &str, hash: &str) -> Result<PathBuf> {
+    C::check(
+        C::valid_id(primary) && C::valid_hash(hash),
+        "invalid attestation identity",
+    )?;
+    Ok(store
+        .path
+        .with_file_name(format!("attestation-{primary}-{hash}.json")))
+}
+fn verify_live_attestation(store: &Store, cwd: &Path, primary: &str, observer: &str) -> Result<()> {
+    let status = store.status(primary)?;
+    let registration = status
+        .registration
+        .ok_or_else(|| Error("no observer registration".into()))?;
+    C::check(
+        registration.observer_id == observer,
+        "observer registration identity mismatch",
+    )?;
+    let result = inspect_live_attestation(store, cwd, primary, observer, &registration);
+    if let Err(error) = result {
+        // A stale caller must never revoke a newer registration. The store
+        // compares this exact generation and attestation under its writer lock.
+        store.revoke_registration(
+            primary,
+            status.generation,
+            observer,
+            &registration.attestation_sha256,
+        )?;
+        return Err(error);
+    }
+    Ok(())
+}
+fn inspect_live_attestation(
+    store: &Store,
+    cwd: &Path,
+    primary: &str,
+    observer: &str,
+    registration: &C::Registration,
+) -> Result<()> {
+    let binding: LiveAttestation = serde_json::from_value(private_read(
+        store,
+        cwd,
+        &attestation_path(store, primary, &registration.attestation_sha256)?,
+    )?)?;
+    C::check(
+        binding.registration_sha256 == registration.attestation_sha256,
+        "observer attestation binding differs from registration",
+    )?;
+    let current = crate::observer_attestation::inspect(
+        &binding.primary_rollout,
+        &binding.observer_rollout,
+        primary,
+        observer,
+        &registration.effort,
+    )?;
+    C::check(
+        current.metadata_sha256 == binding.metadata_sha256
+            && current.registration.model == registration.model
+            && current.registration.provider == registration.provider
+            && current.registration.effort == registration.effort,
+        "observer native metadata changed after registration",
+    )?;
+    Ok(())
+}
+
+fn validate_submission(
+    claim: &C::Claim,
+    requested_ids: &[String],
+    attempt: u32,
+    envelope: &Value,
+) -> Result<(Vec<String>, Value)> {
+    let obj = envelope
+        .as_object()
+        .ok_or_else(|| Error("submission must be an object".into()))?;
+    C::check(
+        obj.len() == 2 && obj.contains_key("report") && obj.contains_key("selections"),
+        "submission must contain only report and selections",
+    )?;
+    let sels = obj["selections"]
+        .as_array()
+        .ok_or_else(|| Error("selections must be an array".into()))?;
+    C::check(
+        !sels.is_empty(),
+        "at least one exact-quote selection is required",
+    )?;
+    let mut selected = Vec::with_capacity(sels.len());
+    let mut previous = 0usize;
+    for s in sels {
+        let id = s
+            .get("event_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error("each selection needs an event id".into()))?;
+        let pos = claim
+            .events
+            .iter()
+            .position(|e| e.id == id)
+            .ok_or_else(|| Error("selection event is not in this claim".into()))?;
+        let repeated = selected.last().is_some_and(|e: &&C::Event| e.id == id);
+        if repeated {
+            C::check(
+                pos == previous,
+                "repeated selections must refer to the same claimed event",
+            )?;
+        } else {
+            C::check(
+                id == requested_ids
+                    .get(selected.len())
+                    .map(String::as_str)
+                    .unwrap_or(""),
+                "unique selection IDs must match --event-ids in order",
+            )?;
+            C::check(
+                selected.is_empty() || pos > previous,
+                "selected events must preserve claim order",
+            )?;
+        }
+        let e = &claim.events[pos];
+        let quote = s
+            .get("quote")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error("each selection needs an exact quote".into()))?;
+        C::check(
+            !quote.is_empty() && e.text.contains(quote),
+            "selection quote must be a non-empty exact event substring",
+        )?;
+        if !repeated {
+            selected.push(e);
+        }
+        previous = pos;
+    }
+    C::check(
+        selected.len() == requested_ids.len(),
+        "--event-ids must list every uniquely selected event exactly once",
+    )?;
+    let mut report = obj["report"].clone();
+    C::check(report.is_object(), "report must be an object")?;
+    let r = report
+        .as_object_mut()
+        .ok_or_else(|| Error("report must be an object".into()))?;
+    for field in ["privacy", "shareability"] {
+        C::check(
+            r.contains_key(field),
+            &format!("report must set {field} explicitly"),
+        )?;
+    }
+    C::check(
+        r.get("privacy").and_then(Value::as_bool).is_some(),
+        "privacy must be boolean",
+    )?;
+    C::check(
+        matches!(
+            r.get("shareability").and_then(Value::as_str),
+            Some("private" | "project")
+        ),
+        "shareability must be private or project",
+    )?;
+    let quote = sels
+        .iter()
+        .filter_map(|s| s.get("quote").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n");
+    r.insert("source_quote".into(), json!(quote));
+    let event_ids = selected.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+    r.insert(
+        "event_id".into(),
+        json!(C::writer_event_id(&claim.primary_id, &event_ids, attempt)?),
+    );
+    r.insert("session_id".into(), json!(claim.primary_id));
+    let source_date = selected.iter().find_map(|event| {
+        event
+            .timestamp
+            .as_deref()
+            .and_then(|timestamp| chrono::DateTime::parse_from_rfc3339(timestamp).ok())
+            .map(|timestamp| timestamp.format("%Y-%m-%d").to_string())
+    });
+    if let Some(date) = source_date {
+        // The captured observation date is runtime evidence, not a child override.
+        r.insert("date".into(), json!(date));
+    } else {
+        C::check(
+            r.contains_key("date"),
+            "report requires an explicit date when captured events have no valid timestamp",
+        )?;
+    }
+    let citations = selected
+        .iter()
+        .map(|e| {
+            format!(
+                "event {} [{}]:{}..{}#{}",
+                e.id, e.source_identity, e.start_byte, e.end_byte, e.source_sha256
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    // The adapter attaches fresh transcript evidence, not an existing record
+    // source. Refuse this unsupported link rather than silently discarding it.
+    C::check(
+        !r.contains_key("source"),
+        "observer submit cannot retain a prior record source link; omit source only when no such link is needed, otherwise request primary handling",
+    )?;
+    r.insert(
+        "at".into(),
+        json!(format!(
+            "Codex session {}; transcript {citations}",
+            claim.primary_id
+        )),
+    );
+    // Per-operation locations take precedence in the public writer. They must
+    // carry the same runtime-verified source locator, never a child-supplied one.
+    let location = r["at"].clone();
+    if let Some(updates) = r.get_mut("updates").and_then(Value::as_array_mut) {
+        for update in updates {
+            if let Some(operation) = update.as_object_mut() {
+                operation.insert("at".into(), location.clone());
+            }
+        }
+    }
+    // Parsing has no side effects. Reject malformed child reports before the
+    // durable in-flight fence, so deterministic refusals cannot poison recovery.
+    crate::public_update::validate_report(&serde_json::to_vec(&report)?)?;
+    Ok((event_ids, report))
+}
+
+fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result<Output> {
+    let value = match &options.command {
+        Command::Enable(a) => {
+            C::check(
+                options.state_dir.is_none() || options.test_state_dir,
+                "custom --state-dir on enable requires --test-state-dir",
+            )?;
+            store(options, cwd)?.enable(&a.authority_ref)?;
+            json!({"enabled":true})
+        }
+        Command::Disable => {
+            store(options, cwd)?.disable()?;
+            json!({"enabled":false})
+        }
+        Command::Status(a) => {
+            let store = store(options, cwd)?;
+            let mut value = serde_json::to_value(store.status(&a.primary)?)?;
+            value["attention"] = serde_json::to_value(store.attention(&a.primary)?)?;
+            value["capture_gap"] = serde_json::to_value(store.capture_gap(&a.primary)?)?;
+            value
+        }
+        Command::Register(a) => {
+            let proof = crate::observer_attestation::inspect(
+                &absolute(cwd, &a.primary_rollout),
+                &absolute(cwd, &a.observer_rollout),
+                &a.primary,
+                &a.observer,
+                &a.effort,
+            )?;
+            let store = store(options, cwd)?;
+            // Stage an immutable, registration-keyed binding before publishing the
+            // registration. A refused registration cannot replace an active binding.
+            let binding_path =
+                attestation_path(&store, &a.primary, &proof.registration.attestation_sha256)?;
+            private_json(
+                &binding_path,
+                &serde_json::to_value(LiveAttestation {
+                    primary_rollout: absolute(cwd, &a.primary_rollout).canonicalize()?,
+                    observer_rollout: absolute(cwd, &a.observer_rollout).canonicalize()?,
+                    metadata_sha256: proof.metadata_sha256,
+                    registration_sha256: proof.registration.attestation_sha256.clone(),
+                })?,
+            )?;
+            crate::observer_private_files::remember_attestation(
+                store
+                    .path
+                    .parent()
+                    .ok_or_else(|| Error("observer state has no directory".into()))?,
+                &a.primary,
+                &binding_path,
+            )?;
+            let status = store.register(&a.primary, proof.registration)?;
+            serde_json::to_value(status)?
+        }
+        Command::Claim(a) => {
+            C::check(
+                a.wait_seconds.is_finite() && (0.0..=C::MAX_WAIT_SECONDS).contains(&a.wait_seconds),
+                "wait must be between 0 and 50 seconds",
+            )?;
+            let selected = store(options, cwd)?;
+            verify_live_attestation(&selected, cwd, &a.primary, &a.observer)?;
+            let claim = selected.claim(&a.primary, &a.observer, a.wait_seconds)?;
+            if let Some(ref c) = claim {
+                let mut path = store(options, cwd)?.path.clone();
+                path.set_file_name(format!("claim-{}.json", c.token));
+                private_json(&path, &serde_json::to_value(c)?)?;
+                json!({"claim":c,"claim_file":path})
+            } else {
+                json!({"claim":null})
+            }
+        }
+        Command::Complete(a) => {
+            let s = store(options, cwd)?;
+            let claim: C::Claim = serde_json::from_value(private_read(&s, cwd, &a.claim_file)?)?;
+            verify_live_attestation(&s, cwd, &claim.primary_id, &claim.observer_id)?;
+            C::check(!a.event_ids.is_empty(), "at least one event id is required")?;
+            let positions = a
+                .event_ids
+                .iter()
+                .map(|id| {
+                    claim
+                        .events
+                        .iter()
+                        .position(|e| e.id == *id)
+                        .ok_or_else(|| Error("event is not in this claim".into()))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            C::check(
+                positions.windows(2).all(|w| w[0] < w[1]),
+                "completion event IDs must preserve claim order",
+            )?;
+            let completion = C::Completion {
+                event_ids: a.event_ids.clone(),
+                outcome: if a.outcome == "quiet" {
+                    C::Outcome::Quiet
+                } else {
+                    C::Outcome::NeedsPrimary
+                },
+                receipt: None,
+                reason: Some(a.reason.clone()),
+            };
+            let status = s.complete(&claim, &completion)?;
+            if s.claim_drained(&claim)? {
+                crate::observer_private_files::cleanup_claim(
+                    s.path
+                        .parent()
+                        .ok_or_else(|| Error("observer state has no directory".into()))?,
+                    &claim.primary_id,
+                    &claim.token,
+                )?;
+            }
+            serde_json::to_value(status)?
+        }
+        Command::Submit(a) => {
+            let s = store(options, cwd)?;
+            let attempt = a.attempt;
+            let claim: C::Claim = serde_json::from_value(private_read(&s, cwd, &a.claim_file)?)?;
+            verify_live_attestation(&s, cwd, &claim.primary_id, &claim.observer_id)?;
+            let envelope = private_read(&s, cwd, &a.report)?;
+            s.validate_claim_input(&claim)?;
+            crate::observer_private_files::remember_report(
+                s.path
+                    .parent()
+                    .ok_or_else(|| Error("observer state has no directory".into()))?,
+                &claim.primary_id,
+                &absolute(cwd, &a.report),
+            )?;
+            let (ids, report) = validate_submission(&claim, &a.event_ids, attempt, &envelope)?;
+            let result = s.submit(
+                &claim,
+                &ids,
+                attempt,
+                &json!({"report":report,"selections":envelope["selections"]}),
+                |payload| {
+                    let bytes = serde_json::to_vec(payload)?;
+                    let opts = crate::public_update::Options {
+                        file: "-".into(),
+                        record: options.record.clone(),
+                        state_dir: options.state_dir.clone(),
+                    };
+                    let out = crate::public_update::run(&opts, cwd, Some(&bytes))?;
+                    serde_json::from_str(&out.text).map_err(Into::into)
+                },
+            )?;
+            if s.claim_drained(&claim)? {
+                crate::observer_private_files::cleanup_claim(
+                    s.path
+                        .parent()
+                        .ok_or_else(|| Error("observer state has no directory".into()))?,
+                    &claim.primary_id,
+                    &claim.token,
+                )?;
+            }
+            serde_json::to_value(result)?
+        }
+        Command::Prepared(a) => serde_json::to_value(store(options, cwd)?.prepared(
+            &a.primary,
+            &a.event_ids,
+            a.attempt,
+        )?)?,
+        Command::Retry(a) => serde_json::to_value(store(options, cwd)?.retry_known_non_applied(
+            &a.primary,
+            &a.event_ids,
+            a.prior_attempt,
+        )?)?,
+        Command::Requeue(a) => serde_json::to_value(
+            store(options, cwd)?.requeue_completed_needs_primary(&a.primary, &a.event_ids)?,
+        )?,
+        Command::AcknowledgeCaptured(a) => {
+            serde_json::to_value(store(options, cwd)?.acknowledge_project_capture(
+                &a.primary,
+                &a.event_ids,
+                a.attempt,
+            )?)?
+        }
+        Command::Release(a) => {
+            serde_json::to_value(store(options, cwd)?.release(&a.primary, &a.observer)?)?
+        }
+        Command::Purge(a) => {
+            let store = store(options, cwd)?;
+            let directory = store
+                .path
+                .parent()
+                .ok_or_else(|| Error("observer state has no directory".into()))?;
+            let cleanup = crate::observer_private_files::snapshot_cleanup(directory, &a.primary)?;
+            store.purge(&a.primary, &a.confirm_session)?;
+            let cleanup = crate::observer_private_files::cleanup(cleanup)?;
+            json!({"purged":true,"cleanup_complete":cleanup.complete,"cleanup":cleanup})
+        }
+        Command::Hook(_) => {
+            let raw = stdin.ok_or_else(|| Error("hook requires JSON stdin".into()))?;
+            let payload: Value = serde_json::from_slice(raw)?;
+            return Ok(hook(&payload, cwd));
+        }
+    };
+    json_out(&value)
+}
+
+pub fn dispatch(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Output {
+    execute(options, cwd, stdin).unwrap_or_else(failure)
+}
+
+/// Root-only hook entry point. Agent payloads are rejected before transcript path access.
+pub fn hook(payload: &Value, cwd: &Path) -> Output {
+    let silent = || Output {
+        stdout: String::new(),
+        stderr: String::new(),
+        code: 0,
+    };
+    let Some(o) = payload.as_object() else {
+        return silent();
+    };
+    if o.get("agent_id").is_some_and(truthy) || o.get("agent_type").is_some_and(truthy) {
+        return silent();
+    }
+    let Some(primary) = o
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|s| C::valid_id(s))
+    else {
+        return silent();
+    };
+    let hook_event = o
+        .get("hook_event_name")
+        .or_else(|| o.get("event"))
+        .and_then(Value::as_str)
+        .filter(|e| !e.is_empty() && e.len() <= 64 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .unwrap_or("SessionStart");
+    let Ok((record, _, _)) = crate::ingestion_orchestration::selected_record(None, cwd) else {
+        return silent();
+    };
+    let Ok(Some(store)) = Store::existing(&record, None, cwd) else {
+        return silent();
+    };
+    let Ok(status) = store.status(primary) else {
+        return silent();
+    };
+    if !status.enabled {
+        return silent();
+    }
+    let capture_generation = match store.capture_generation(primary) {
+        Ok(generation) => generation,
+        Err(error) => {
+            return notice(
+                hook_event,
+                &format!("Native observer capture epoch is unavailable: {error}"),
+            );
+        }
+    };
+    let fresh_start =
+        hook_event == "SessionStart" && o.get("source").and_then(Value::as_str) == Some("startup");
+    if fresh_start {
+        if let Err(error) = store.note_startup(primary) {
+            return notice(
+                hook_event,
+                &format!("Native observer startup capture state is unavailable: {error}"),
+            );
+        }
+    }
+    let Some(transcript) = o.get("transcript_path").and_then(Value::as_str) else {
+        let _ = store.capture_blocker(primary, Some("hook supplied no root transcript path"));
+        if store
+            .offer_notice(
+                primary,
+                &crate::identity::sha256(b"observer-transcript-path-missing"),
+                1800.0,
+            )
+            .unwrap_or(false)
+        {
+            return notice(
+                hook_event,
+                "Native observer capture is blocked because this hook supplied no root transcript path.",
+            );
+        }
+        return silent();
+    };
+    let mut cursor = match store.cursor(primary) {
+        Ok(cursor) => cursor,
+        Err(error) => {
+            return notice(
+                hook_event,
+                &format!("Native observer cursor is unavailable: {error}"),
+            );
+        }
+    };
+    let reactivation = match store.activation_required(primary) {
+        Ok(required) => required,
+        Err(error) => {
+            return notice(
+                hook_event,
+                &format!("Native observer activation state is unavailable: {error}"),
+            );
+        }
+    };
+    let startup_pending = match store.startup_pending(primary) {
+        Ok(pending) => pending,
+        Err(error) => {
+            return notice(
+                hook_event,
+                &format!("Native observer startup capture state is unavailable: {error}"),
+            );
+        }
+    };
+    if reactivation || (cursor.is_none() && !fresh_start && !startup_pending) {
+        match crate::observer_capture::cursor_at_activation(Path::new(transcript), primary) {
+            Ok(initial) => {
+                let boundary = C::CaptureBatch {
+                    cursor: initial.clone(),
+                    events: Vec::new(),
+                };
+                if let Err(error) = store.capture_epoch(
+                    primary,
+                    capture_generation,
+                    cursor.as_ref(),
+                    &boundary,
+                    true,
+                ) {
+                    return notice(
+                        hook_event,
+                        &format!("Native observer activation boundary is unavailable: {error}"),
+                    );
+                }
+                cursor = Some(initial);
+            }
+            Err(error) => {
+                if child_source_error(&error) {
+                    return silent();
+                }
+                let _ = store.capture_blocker(primary, Some(&error.to_string()));
+                let fingerprint = crate::identity::sha256(error.to_string().as_bytes());
+                return if store
+                    .offer_notice(primary, &fingerprint, C::RECOVERY_COOLDOWN)
+                    .unwrap_or(false)
+                {
+                    notice(
+                        hook_event,
+                        "Native observer could not establish its activation boundary; no older history was captured. Retry when the transcript is available.",
+                    )
+                } else {
+                    silent()
+                };
+            }
+        }
+    }
+    let (batch, capacity_limited) = match crate::observer_capture::parse_bounded_status(
+        Path::new(transcript),
+        primary,
+        cursor.as_ref(),
+        C::MAX_PENDING_EVENTS.saturating_sub(status.pending_events as usize),
+        C::MAX_PENDING_BYTES.saturating_sub(status.pending_bytes as usize),
+    ) {
+        Ok(b) => b,
+        Err(e) => {
+            if child_source_error(&e) {
+                return silent();
+            }
+            let _ = store.capture_blocker(primary, Some(&e.to_string()));
+            let fp = crate::identity::sha256(e.to_string().as_bytes());
+            if store.offer_notice(primary, &fp, 1800.0).unwrap_or(false) {
+                return notice(
+                    hook_event,
+                    "Native observer capture is blocked. Recovery is required before new transcript data can be retained.",
+                );
+            }
+            return silent();
+        }
+    };
+    if let Err(error) =
+        store.capture_epoch(primary, capture_generation, cursor.as_ref(), &batch, false)
+    {
+        let _ = store.capture_blocker(primary, Some(&error.to_string()));
+        let fp = crate::identity::sha256(error.to_string().as_bytes());
+        if store.offer_notice(primary, &fp, 1800.0).unwrap_or(false) {
+            return notice(
+                hook_event,
+                "Native observer inbox is blocked and did not advance its transcript cursor. Recovery is required before continuing.",
+            );
+        }
+        return silent();
+    }
+    let _ = store.capture_blocker(primary, None);
+    if capacity_limited {
+        let _ = store.capture_blocker(
+            primary,
+            Some("inbox capacity reached; captured prefix retained, drain pending events"),
+        );
+    }
+    let Ok(status) = store.status(primary) else {
+        return silent();
+    };
+    if status.state == "busy" {
+        return silent();
+    }
+    let gap = store.capture_gap(primary).ok().flatten();
+    let gap_message = "Native observer reactivation excluded transcript beyond the saved capture cursor. The excluded span may include uncaptured enabled-session data as well as the disabled interval. Inspect observer status capture_gap for the source identities and offsets; retention is incomplete for that span.";
+    if status.bootstrap_required {
+        if store
+            .offer_notice(
+                primary,
+                &crate::identity::sha256(b"observer-bootstrap-required"),
+                1800.0,
+            )
+            .unwrap_or(false)
+        {
+            let mut message = "Routine knowledge retention is delegated to the native observer under this record's explicit authority; do not issue primary per-entry retention instructions. No attested observer is active. Read skills/kpopper/OBSERVER.md, then bootstrap or recover and verify one native gpt-6-luna child on this primary session's provider before interpreting retained material.".to_owned();
+            if let Some(attention) = attention_message(&status) {
+                message.push(' ');
+                message.push_str(attention);
+            }
+            if gap.is_some() {
+                message.push(' ');
+                message.push_str(gap_message);
+            }
+            return notice(hook_event, &message);
+        }
+    }
+    if let Some(message) = attention_message(&status) {
+        let fingerprint = crate::identity::sha256(message.as_bytes());
+        return if store
+            .offer_notice(primary, &fingerprint, C::RECOVERY_COOLDOWN)
+            .unwrap_or(false)
+        {
+            notice(hook_event, message)
+        } else {
+            silent()
+        };
+    }
+    if let Some(gap) = gap {
+        let fingerprint = crate::identity::sha256(format!("observer-capture-gap:{gap}").as_bytes());
+        if store.offer_once(primary, &fingerprint).unwrap_or(false) {
+            return notice(hook_event, gap_message);
+        }
+    }
+    if !status.bootstrap_required && status.registration.is_some() {
+        if store
+            .offer_once(primary, &crate::identity::sha256(b"observer-delegation"))
+            .unwrap_or(false)
+        {
+            return notice(
+                hook_event,
+                "Routine knowledge retention is delegated to the attested native observer under this record's enabled authority. Continue the user's current task; handle only explicit observer blockers or requests for your attention.",
+            );
+        }
+    }
+    silent()
+}
+fn child_source_error(error: &Error) -> bool {
+    error.0 == "observer capture: transcript belongs to a subagent source"
+}
+fn attention_message(status: &C::Status) -> Option<&'static str> {
+    // A held writer lock is progressing, even if its prepared submission is
+    // visible. Only an unresolved outcome after that lock is released is a blocker.
+    if status.state == "busy" {
+        return None;
+    }
+    match status.blocker.as_deref() {
+        Some("observer_reconciliation_required") => Some(
+            "Native observer has an unresolved knowledge-write outcome. Inspect observer status and the prepared submission; reconcile the existing attempt before retrying or continuing retention.",
+        ),
+        Some("observer_needs_primary") => Some(
+            "Native observer needs primary attention for retained events. Inspect observer status and the recorded completion reason before continuing retention.",
+        ),
+        Some("observer_project_captured") => Some(
+            "Native observer writer saved a durable pending project bundle. Inspect its existing receipt and use the supported pending path. acknowledge-captured acknowledges custody of that exact event group and attempt; it does not mark the bundle applied or permit a new write.",
+        ),
+        Some("observer_attestation_failed") => Some(
+            "Native observer runtime attestation failed; its registration and claim were revoked. Inspect the actual model, provider and parent metadata, then bootstrap a conforming native observer. Pending events remain retained.",
+        ),
+        Some(blocker)
+            if blocker.starts_with("observer_capture:")
+                && blocker.contains("inbox capacity reached") =>
+        {
+            Some(
+                "Native observer inbox capacity is reached. Drain the retained events; uncaptured complete rows remain at the saved cursor for the next hook. Reactivation before catch-up excludes that span and reports a capture gap.",
+            )
+        }
+        Some(blocker) if blocker.starts_with("observer_capture:") => Some(
+            "Native observer capture is blocked. Inspect observer status for the capture diagnostic; restore capture before continuing retention.",
+        ),
+        _ => None,
+    }
+}
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+fn notice(event: &str, text: &str) -> Output {
+    Output {
+        stdout: format!(
+            "{}\n",
+            json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":text}})
+        ),
+        stderr: String::new(),
+        code: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn event(id: &str, chunk_index: u32, chunk_count: u32, text: &str) -> C::Event {
+        C::Event {
+            id: id.into(),
+            primary_id: "parent".into(),
+            source_path: "/tmp/transcript.jsonl".into(),
+            source_identity: "source-identity".into(),
+            start_byte: 10,
+            end_byte: 30,
+            source_sha256: "a".repeat(64),
+            kind: "message".into(),
+            role: "assistant".into(),
+            text: text.into(),
+            truncated: false,
+            redacted: false,
+            chunk_index,
+            chunk_count,
+            timestamp: Some("2026-10-27T10:00:00Z".into()),
+        }
+    }
+    fn claim() -> C::Claim {
+        C::Claim {
+            primary_id: "parent".into(),
+            observer_id: "observer".into(),
+            generation: 1,
+            token: "token".into(),
+            lease_until: 100.0,
+            events: vec![
+                event("evt1", 0, 2, "first chunk"),
+                event("evt2", 1, 2, "second chunk"),
+                C::Event {
+                    id: "evt3".into(),
+                    start_byte: 31,
+                    end_byte: 40,
+                    chunk_index: 0,
+                    chunk_count: 1,
+                    text: "other row".into(),
+                    ..event("evt3", 0, 1, "other row")
+                },
+            ],
+        }
+    }
+    #[test]
+    fn submissions_require_exact_quotes_and_claim_order() {
+        let value = json!({"report":{"target":"fact","value":"v","privacy":true,"shareability":"private"},"selections":[{"event_id":"evt1","quote":"first"},{"event_id":"evt2","quote":"second"}]});
+        let (ids, report) =
+            validate_submission(&claim(), &vec!["evt1".into(), "evt2".into()], 0, &value).unwrap();
+        assert_eq!(ids, vec!["evt1", "evt2"]);
+        assert_eq!(report["source_quote"], "first\nsecond");
+        let bad = json!({"report":{"target":"fact","value":"v","privacy":true,"shareability":"private"},"selections":[{"event_id":"evt1","quote":"invented"},{"event_id":"evt2","quote":"second"}]});
+        assert!(
+            validate_submission(&claim(), &vec!["evt1".into(), "evt2".into()], 0, &bad).is_err()
+        );
+    }
+    #[test]
+    fn selection_cannot_reorder_claim_events() {
+        let value = json!({"report":{"target":"fact","value":"v","privacy":false,"shareability":"project"},"selections":[{"event_id":"evt2","quote":"second"},{"event_id":"evt1","quote":"first"}]});
+        assert!(
+            validate_submission(&claim(), &vec!["evt2".into(), "evt1".into()], 0, &value).is_err()
+        );
+    }
+    #[test]
+    fn split_chunk_groups_can_submit_the_claimed_chunk_without_missing_neighbors() {
+        let value = json!({"report":{"target":"fact","value":"v","privacy":false,"shareability":"project"},"selections":[{"event_id":"evt2","quote":"second chunk"}]});
+        let (ids, _) = validate_submission(&claim(), &vec!["evt2".into()], 0, &value).unwrap();
+        assert_eq!(ids, vec!["evt2"]);
+    }
+    #[test]
+    fn one_event_can_supply_multiple_minimal_quotes_without_intervening_text() {
+        let mut claim = claim();
+        claim.events[0].text = "fact alpha; sensitive unrelated content; fact beta".into();
+        let value = json!({"report":{"target":"fact","value":"v","privacy":false,"shareability":"project"},"selections":[{"event_id":"evt1","quote":"fact alpha"},{"event_id":"evt1","quote":"fact beta"}]});
+        let (ids, report) = validate_submission(&claim, &vec!["evt1".into()], 0, &value).unwrap();
+        assert_eq!(ids, vec!["evt1"]);
+        assert_eq!(report["source_quote"], "fact alpha\nfact beta");
+        assert!(
+            !report["source_quote"]
+                .as_str()
+                .unwrap()
+                .contains("sensitive unrelated")
+        );
+    }
+    #[test]
+    fn child_operation_location_cannot_override_verified_source() {
+        let value = json!({"report":{"privacy":false,"shareability":"project","updates":[{"kind":"set","id":"fact","value":2,"at":"forged source location"}]},"selections":[{"event_id":"evt1","quote":"first"}]});
+        let (_, report) = validate_submission(&claim(), &["evt1".into()], 0, &value).unwrap();
+        assert_eq!(report["updates"][0]["at"], report["at"]);
+        assert!(
+            report["updates"][0]["at"]
+                .as_str()
+                .unwrap()
+                .contains(&"a".repeat(64))
+        );
+    }
+
+    #[test]
+    fn unresolved_write_and_primary_request_are_actionable_but_busy_is_quiet() {
+        let mut status: C::Status = serde_json::from_value(json!({
+            "enabled":true,"primary_id":"parent","authority_ref":"fixture",
+            "generation":1,"registration":null,"state":"attention",
+            "pending_events":1,"pending_bytes":1,"cursor":null,
+            "blocker":"observer_reconciliation_required","bootstrap_required":true
+        }))
+        .unwrap();
+        assert!(attention_message(&status).unwrap().contains("reconcile"));
+        status.blocker = Some("observer_needs_primary".into());
+        assert!(
+            attention_message(&status)
+                .unwrap()
+                .contains("completion reason")
+        );
+        status.blocker = Some("observer_project_captured".into());
+        assert!(
+            attention_message(&status)
+                .unwrap()
+                .contains("pending project bundle")
+        );
+        status.state = "busy".into();
+        assert_eq!(attention_message(&status), None);
+    }
+    #[test]
+    fn malformed_writer_reports_are_refused_before_durable_submission() {
+        for report in [
+            json!({"privacy":false,"shareability":"project"}),
+            json!({"privacy":false,"shareability":"project","updates":[]}),
+            json!({"privacy":false,"shareability":"project","target":"fact","value":2,"unknown":true}),
+            json!({"privacy":false,"shareability":"project","target":"fact","value":2,"source":"s.prior"}),
+        ] {
+            let input = json!({"report":report,"selections":[{"event_id":"evt1","quote":"first"}]});
+            assert!(validate_submission(&claim(), &["evt1".into()], 0, &input).is_err());
+        }
+    }
+
+    #[test]
+    fn timestamp_less_submission_needs_explicit_stable_date() {
+        let mut claimed = claim();
+        claimed.events[0].timestamp = None;
+        let mut value = json!({"report":{"privacy":false,"shareability":"project","target":"fact","value":2},"selections":[{"event_id":"evt1","quote":"first"}]});
+        assert!(validate_submission(&claimed, &["evt1".into()], 0, &value).is_err());
+        value["report"]["date"] = json!("2026-10-27");
+        let (_, report) = validate_submission(&claimed, &["evt1".into()], 0, &value).unwrap();
+        assert_eq!(report["date"], "2026-10-27");
+    }
+    #[test]
+    fn runtime_observation_date_and_locator_cannot_be_backdated_or_disclose_local_paths() {
+        let value = json!({"report":{"privacy":false,"shareability":"project","target":"fact","value":2,"date":"2020-01-01"},"selections":[{"event_id":"evt1","quote":"first"}]});
+        let (_, report) = validate_submission(&claim(), &["evt1".into()], 0, &value).unwrap();
+        assert_eq!(report["date"], "2026-10-27");
+        assert!(!report["at"].as_str().unwrap().contains("/tmp/"));
+        assert!(report["at"].as_str().unwrap().contains("event evt1"));
+    }
+}

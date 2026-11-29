@@ -77,6 +77,8 @@ enum Command {
     Update(ReportCommand),
     /// Capture, process and inspect durable asynchronous source reports.
     Ingest(kpop_native::public_ingestion::CommandOptions),
+    /// Configure and consume the opt-in native observer inbox.
+    Observer(kpop_native::public_observer::CommandOptions),
     /// Deliver bounded ingestion attention through a host hook payload.
     IngestionHook(kpop_native::ingestion_hooks::Options),
     /// Preview, fold or refute named hypotheses in active history.
@@ -703,6 +705,7 @@ fn run(args: Args) -> Result<Value> {
         Command::Answer(_)
         | Command::Correct(_)
         | Command::Update(_)
+        | Command::Observer(_)
         | Command::Ingest(_)
         | Command::IngestionHook(_)
         | Command::Assess(_)
@@ -1380,6 +1383,21 @@ fn main() {
                 std::process::exit(1);
             }
         }
+    }
+    if let Command::Observer(options) = &args.command {
+        let cwd = args.workspace.clone().unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        let input = matches!(&options.command, kpop_native::public_observer::Command::Hook(_))
+            .then(stdin_bytes).transpose();
+        let output = match input {
+            Ok(input) => kpop_native::public_observer::dispatch(options, &cwd, input.as_deref()),
+            Err(error) => kpop_native::public_observer::Output {
+                stdout: format!("{}\n", json!({"schema":"observer/v1","error":error.to_string()})),
+                stderr: String::new(), code: 2,
+            },
+        };
+        print!("{}", output.stdout);
+        eprint!("{}", output.stderr);
+        std::process::exit(output.code);
     }
     if let Command::Ingest(options) = &args.command {
         let cwd = args
