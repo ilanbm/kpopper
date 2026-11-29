@@ -585,7 +585,8 @@ pub(crate) fn revalidate_signals(
     signals: impl IntoIterator<Item = J>,
     limit: usize,
 ) -> Vec<J> {
-    let raw = std::cell::OnceCell::new();
+    let source = std::cell::OnceCell::new();
+    let assessment = std::cell::OnceCell::new();
     signals
         .into_iter()
         .filter_map(|mut signal| {
@@ -606,7 +607,12 @@ pub(crate) fn revalidate_signals(
                 return Some(signal);
             }
             // An unavailable live assessment cannot clear a historical warning.
-            let Ok(raw) = raw.get_or_init(|| std::fs::read(record)) else {
+            let Ok(source) =
+                source.get_or_init(|| crate::public_update::SignalSource::read(record))
+            else {
+                return Some(signal);
+            };
+            let Ok(assessment) = assessment.get_or_init(|| source.assess()) else {
                 return Some(signal);
             };
             let seeds: Vec<String> = signal["target"]
@@ -614,14 +620,14 @@ pub(crate) fn revalidate_signals(
                 .into_iter()
                 .map(str::to_owned)
                 .collect();
-            let Ok(graph) = crate::public_update::current_graph(raw, &seeds) else {
+            let Ok(judgments) = assessment.judgments(&seeds) else {
                 return Some(signal);
             };
             let contradiction = signal["category"] == "contradiction";
             let live = ids
                 .iter()
                 .filter(|name| {
-                    let judgment = &graph["judgments"][name.as_str()];
+                    let judgment = &judgments[name.as_str()];
                     if contradiction {
                         judgment["evaluation"] == true
                     } else {
@@ -641,7 +647,7 @@ pub(crate) fn revalidate_signals(
                 signal["newly_fired_judgments"] = json!(live);
                 signal["reason"] = json!(
                     live.iter()
-                        .filter_map(|name| graph["judgments"][name]["reason"].as_str())
+                        .filter_map(|name| judgments[name]["reason"].as_str())
                         .collect::<Vec<_>>()
                         .join("; ")
                 );
@@ -650,7 +656,7 @@ pub(crate) fn revalidate_signals(
                 let reason = live
                     .iter()
                     .filter_map(|name| {
-                        graph["judgments"][name]["reason"]
+                        judgments[name]["reason"]
                             .as_str()
                             .map(|reason| format!("{name} requires review: {reason}"))
                     })

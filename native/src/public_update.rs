@@ -644,12 +644,68 @@ fn graph(
     graph_document(raw, &document, seeds, supplied_runtime)
 }
 
-/// Re-evaluate the committed record around a captured ingestion target.
-///
-/// Durable signal files are historical evidence; callers use this view only to
-/// decide whether a previously raised judgment still needs attention.
-pub(crate) fn current_graph(raw: &[u8], seeds: &[String]) -> Result<J> {
-    graph(raw, seeds, None)
+/// A pending read observes one physical record. Select its runtime once;
+/// each notice still assesses movement from its own captured target.
+pub(crate) enum SignalSource {
+    Ordinary(V, Option<crate::reasoning_runtime::Runtime>),
+    Core(J),
+}
+
+impl SignalSource {
+    pub(crate) fn read(record: &Path) -> Result<Self> {
+        let raw = fs::read(record)?;
+        let document = crate::history_yaml::decode_ordinary_source_value(&raw)?.projected();
+        let capabilities = crate::reasoning_fields::capabilities(&document, None)?;
+        if map(&capabilities)?.get("profile") == Some(&V::Text("core/v1".into())) {
+            // Core assessments are independent of the seed-specific reach table.
+            return Ok(Self::Core(
+                core_graph(&raw, &document, &[], None)?["judgments"].take(),
+            ));
+        }
+        let runtime = crate::public_workspace::runtime_for_document(&document)?;
+        Ok(Self::Ordinary(document, runtime))
+    }
+
+    pub(crate) fn assess(&self) -> Result<SignalAssessment<'_>> {
+        match self {
+            Self::Core(judgments) => Ok(SignalAssessment::Core(judgments)),
+            Self::Ordinary(document, runtime) => {
+                let projection = crate::public_ordinary_readers::Projection::new(
+                    document,
+                    &BTreeMap::new(),
+                    &BTreeMap::new(),
+                    vec![],
+                    runtime.as_ref(),
+                )?;
+                Ok(SignalAssessment::Ordinary(
+                    Box::new(projection.base),
+                    std::cell::OnceCell::new(),
+                ))
+            }
+        }
+    }
+}
+
+pub(crate) enum SignalAssessment<'a> {
+    Core(&'a J),
+    Ordinary(
+        Box<crate::public_ordinary_readers::World<'a>>,
+        std::cell::OnceCell<crate::ordinary_semantics::Reader<'a>>,
+    ),
+}
+
+impl SignalAssessment<'_> {
+    pub(crate) fn judgments(&self, seeds: &[String]) -> Result<std::borrow::Cow<'_, J>> {
+        match self {
+            Self::Core(judgments) => Ok(std::borrow::Cow::Borrowed(judgments)),
+            Self::Ordinary(world, reader) => {
+                let (_, touched, _) = world.write_reach(seeds)?;
+                Ok(std::borrow::Cow::Owned(ordinary_judgments(
+                    world, &touched, reader,
+                )?))
+            }
+        }
+    }
 }
 
 fn graph_document(
@@ -683,17 +739,31 @@ fn graph_document(
         }
     }
     let via = hit.iter().cloned().collect::<BTreeMap<_, _>>();
+    let judgments = ordinary_judgments(world, &touched, &std::cell::OnceCell::new())?;
+    let profile = capabilities.to_json()?["profile"].clone();
+    Ok(json!({
+        "hash":crate::identity::sha256(raw), "assessment_profile":profile,
+        "judgments":judgments,
+        "reach":{"judgments":via.keys().cloned().collect::<Vec<_>>(),"via":via,
+                 "touched":touched,"derived":derived}
+    }))
+}
+
+fn ordinary_judgments<'a>(
+    world: &crate::public_ordinary_readers::World<'a>,
+    touched: &BTreeSet<String>,
+    ordinary: &std::cell::OnceCell<crate::ordinary_semantics::Reader<'a>>,
+) -> Result<J> {
     let mut judgments = JsonMap::new();
     // All three predicate readings (state, movement and evaluation) see this
     // same immutable world. Converting the record per judgment is quadratic.
-    let ordinary = std::cell::OnceCell::new();
     let evaluate = |pred: &V| {
         ordinary
             .get_or_init(|| world.reader.ordinary())
             .predicate(&crate::ordinary_reader::ordinary(pred))
     };
     for (id, body) in &world.judgments {
-        let (tag, reason) = world.state_with_touched_using(id, &touched, &evaluate)?;
+        let (tag, reason) = world.state_with_touched_using(id, touched, &evaluate)?;
         let pred = crate::ordinary_reader::predicate_of(body, world.reader.fields());
         judgments.insert(
             id.clone(),
@@ -703,13 +773,7 @@ fn graph_document(
             }),
         );
     }
-    let profile = capabilities.to_json()?["profile"].clone();
-    Ok(json!({
-        "hash":crate::identity::sha256(raw), "assessment_profile":profile,
-        "judgments":judgments,
-        "reach":{"judgments":via.keys().cloned().collect::<Vec<_>>(),"via":via,
-                 "touched":touched,"derived":derived}
-    }))
+    Ok(J::Object(judgments))
 }
 
 type Reach = (BTreeMap<String, String>, BTreeSet<String>, Vec<String>);
@@ -1957,6 +2021,51 @@ fn run_bound_as(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_pending_assessment_matches_each_separate_target_in_both_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("GROUNDING.yaml");
+        let raw = b"schema: {deps: rests_on, snapshot: seen, predicate: wrong_if}\nknown:\n  p.a: {v: 4}\n  p.b: {v: 8}\njudgments:\n  d.review: {rests_on: [p.a, p.b], seen: {p.a: 1, p.b: 1}, verdict: go, wrong_if: 'p.b < 0'}\n";
+        let document = crate::history_yaml::decode_ordinary_source_value(raw)
+            .unwrap()
+            .projected();
+        let core = crate::reasoning_authoring::declare_document(&document).unwrap();
+        for (ordinary, bytes) in [
+            (true, raw.to_vec()),
+            (false, crate::history_yaml::encode_document(&core).unwrap()),
+        ] {
+            fs::write(&path, &bytes).unwrap();
+            let source = SignalSource::read(&path);
+            let shared = source
+                .as_ref()
+                .map_err(|e| e.0.clone())
+                .and_then(|s| s.assess().map_err(|e| e.0));
+            let mut tags = Vec::new();
+            for seeds in [vec!["p.a".into()], vec!["p.b".into()], vec![]] {
+                let separate = graph(&bytes, &seeds, None)
+                    .map(|mut result| result["judgments"].take())
+                    .map_err(|e| e.0);
+                let judgments = match &shared {
+                    Ok(reader) => reader
+                        .judgments(&seeds)
+                        .map(|values| values.into_owned())
+                        .map_err(|e| e.0),
+                    Err(error) => Err(error.clone()),
+                };
+                assert_eq!(judgments, separate);
+                if ordinary {
+                    tags.push(judgments.unwrap()["d.review"]["tag"].clone());
+                }
+            }
+            if ordinary {
+                assert_ne!(
+                    tags[0], tags[1],
+                    "movement must respect the signal's target"
+                );
+            }
+        }
+    }
 
     #[test]
     fn legacy_or_unbound_report_journals_do_not_infer_an_owner_from_report_data() {

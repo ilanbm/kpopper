@@ -59,12 +59,12 @@ def check_codex_hook_deadlines(binary, env):
         invoke("initialize-state", ["ingest", "capture", "--no-start", "--state-dir",
                str(state), "--file", "-"], {"kind": "report", "source_quote": "The reading is zero.",
                "event_id": "fixture", "date": "2026-01-01", "target": "p.value0", "value": 0})
-        # Existing installations can have a backlog of stored signals. Include
-        # a judgment which must still be rechecked when the second batch reaches it.
+        # Existing installations can have consecutive signals from different
+        # targets, including one that is only reached by the second batch.
         for i in range(10):
             signal = {"id": f"notice{i:02d}", "event_id": f"event{i:02d}", "category": "question"}
-            if i == 9:
-                signal.update(category="contradiction", target="p.value0",
+            if i in (0, 2, 4, 9):
+                signal.update(category="contradiction", target=f"p.value{i}",
                               newly_fired_judgments=["d.check0"])
             (state / "signals" / f"{signal['id']}.json").write_text(json.dumps(signal), encoding="utf-8")
         start = ["ingestion-hook", "codex", "start", "--state-dir", str(state)]
