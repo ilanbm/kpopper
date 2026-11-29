@@ -188,6 +188,34 @@ impl<'a> World<'a> {
         conflicts: &BTreeSet<String>,
         runtime: Option<&'a Runtime>,
     ) -> Result<Self> {
+        let mut world = Self::inputs(doc, layers, conflicts, runtime)?;
+        // This world is immutable during assessment. Convert its maps once,
+        // lazily so a world without judgments still needs no conversion.
+        let mut ordinary_reader = None;
+        world.states = world
+            .judgments
+            .iter()
+            .map(|(id, body)| {
+                let ordinary = ordinary_reader.get_or_insert_with(|| world.reader.ordinary());
+                Ok((
+                    id.clone(),
+                    crate::ordinary_findings::judgment_state(ordinary, &R::ordinary(body))?
+                        .finite_projection()?,
+                ))
+            })
+            .collect::<Result<Map>>()?;
+        Ok(world)
+    }
+
+    /// The target-specific state reader below uses the record's roles, inputs
+    /// and full dependency topology. Other surfaces also request every detailed
+    /// judgment state; pending notices request those details only for their IDs.
+    pub(crate) fn inputs(
+        doc: &V,
+        layers: &Map,
+        conflicts: &BTreeSet<String>,
+        runtime: Option<&'a Runtime>,
+    ) -> Result<Self> {
         let reader = Reader::layered(doc, layers, conflicts, runtime)?;
         let dep = text(&reader.fields["deps"])?;
         let judgments = reader
@@ -199,24 +227,10 @@ impl<'a> World<'a> {
         for body in judgments.values() {
             iterable(get(map(body)?, dep))?;
         }
-        // This world is immutable during assessment. Convert its maps once,
-        // lazily so a world without judgments still needs no conversion.
-        let mut ordinary_reader = None;
-        let states = judgments
-            .iter()
-            .map(|(id, body)| {
-                let ordinary = ordinary_reader.get_or_insert_with(|| reader.ordinary());
-                Ok((
-                    id.clone(),
-                    crate::ordinary_findings::judgment_state(ordinary, &R::ordinary(body))?
-                        .finite_projection()?,
-                ))
-            })
-            .collect::<Result<Map>>()?;
         Ok(Self {
             reader,
             judgments,
-            states,
+            states: Map::new(),
         })
     }
     fn deps(&self, id: &str) -> Result<Vec<String>> {

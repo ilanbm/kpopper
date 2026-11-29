@@ -620,7 +620,7 @@ pub(crate) fn revalidate_signals(
                 .into_iter()
                 .map(str::to_owned)
                 .collect();
-            let Ok(judgments) = assessment.judgments(&seeds) else {
+            let Ok(judgments) = assessment.judgments(&seeds, &ids) else {
                 return Some(signal);
             };
             let contradiction = signal["category"] == "contradiction";
@@ -861,6 +861,18 @@ mod tests {
                 panic!("the hook already has its requested number of live notices")
             }));
         assert_eq!(revalidate_signals(&record, signals, 1), [live]);
+    }
+
+    #[test]
+    fn an_unreadable_unrelated_verdict_keeps_a_historical_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join("GROUNDING.yaml");
+        // A YAML date is a valid physical scalar. The full graph cannot export
+        // it as a JSON verdict, so it cannot establish that a warning was fixed.
+        std::fs::write(&record, "schema: {deps: rests_on, snapshot: seen, predicate: wrong_if}\nknown: {p.good: {v: 2}}\njudgments:\n  d.live: {rests_on: [p.good], seen: {p.good: 2}, verdict: ok, wrong_if: 'p.good < 0'}\n  d.other: {rests_on: [p.good], verdict: 2026-11-15}\n").unwrap();
+        let history = json!({"id":"keep", "category":"contradiction", "target":"p.good",
+                             "newly_fired_judgments":["d.live"], "reason":"previously flagged"});
+        assert_eq!(revalidate_signals(&record, [history.clone()], 9), [history]);
     }
 
     #[test]

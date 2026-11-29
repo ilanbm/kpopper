@@ -662,6 +662,8 @@ impl SignalSource {
                 core_graph(&raw, &document, &[], None)?["judgments"].take(),
             ));
         }
+        // The full ordinary graph exports this declaration as JSON.
+        capabilities.to_json()?;
         let runtime = crate::public_workspace::runtime_for_document(&document)?;
         Ok(Self::Ordinary(document, runtime))
     }
@@ -670,42 +672,125 @@ impl SignalSource {
         match self {
             Self::Core(judgments) => Ok(SignalAssessment::Core(judgments)),
             Self::Ordinary(document, runtime) => {
-                let projection = crate::public_ordinary_readers::Projection::new(
+                let world = crate::public_ordinary_readers::World::inputs(
                     document,
                     &BTreeMap::new(),
-                    &BTreeMap::new(),
-                    vec![],
+                    &BTreeSet::new(),
                     runtime.as_ref(),
                 )?;
-                Ok(SignalAssessment::Ordinary(
-                    Box::new(projection.base),
-                    std::cell::OnceCell::new(),
-                ))
+                let full = !can_scope_signal_graph(document, &world);
+                let world = if full {
+                    crate::public_ordinary_readers::Projection::new(
+                        document,
+                        &BTreeMap::new(),
+                        &BTreeMap::new(),
+                        vec![],
+                        runtime.as_ref(),
+                    )?
+                    .base
+                } else {
+                    world
+                };
+                Ok(SignalAssessment::Ordinary {
+                    world: Box::new(world),
+                    full,
+                    reader: std::cell::OnceCell::new(),
+                    validated: std::cell::RefCell::new(BTreeSet::new()),
+                })
             }
         }
     }
+}
+
+/// A historical notice must survive a failed graph reading even when the
+/// failure is in another judgment. Check the entire finite structure (including
+/// JSON verdicts) without running unrelated predicates in the expression kernel.
+/// Kernel predicate results are boolean or unavailable. The other possible
+/// kernel input to a detailed state is a calculated value: check its conversion
+/// with the real program below. Any uncertainty takes the original full path.
+fn can_scope_signal_graph(document: &V, world: &crate::public_ordinary_readers::World<'_>) -> bool {
+    if world.reader.program().is_none() {
+        return false;
+    }
+    let empty = BTreeMap::new();
+    let Ok(plain) =
+        crate::public_ordinary_readers::Projection::new(document, &empty, &empty, vec![], None)
+    else {
+        return false;
+    };
+    if ordinary_judgments(
+        &plain.base,
+        &BTreeSet::new(),
+        &std::cell::OnceCell::new(),
+        &plain.base.judgments,
+    )
+    .is_err()
+    {
+        return false;
+    }
+    if world.judgments.is_empty() {
+        return true;
+    }
+    let failures = crate::ordinary_semantics::failed_requests();
+    world.reader.raw().iter().all(|(id, body)| {
+        !map(body).is_ok_and(|b| matches!(b.get("rule"), Some(V::Map(_))))
+            || (world.reader.value(id).is_ok()
+                && crate::ordinary_semantics::failed_requests() == failures)
+    })
 }
 
 pub(crate) enum SignalAssessment<'a> {
     Core(&'a J),
-    Ordinary(
-        Box<crate::public_ordinary_readers::World<'a>>,
-        std::cell::OnceCell<crate::ordinary_semantics::Reader<'a>>,
-    ),
+    Ordinary {
+        world: Box<crate::public_ordinary_readers::World<'a>>,
+        full: bool,
+        reader: std::cell::OnceCell<crate::ordinary_semantics::Reader<'a>>,
+        validated: std::cell::RefCell<BTreeSet<String>>,
+    },
 }
 
 impl SignalAssessment<'_> {
-    pub(crate) fn judgments(&self, seeds: &[String]) -> Result<std::borrow::Cow<'_, J>> {
+    pub(crate) fn judgments(&self, seeds: &[String], names: &[String]) -> Result<J> {
         match self {
-            Self::Core(judgments) => Ok(std::borrow::Cow::Borrowed(judgments)),
-            Self::Ordinary(world, reader) => {
+            Self::Core(judgments) => Ok(select_judgments(judgments, names)),
+            Self::Ordinary {
+                world,
+                full,
+                reader,
+                validated,
+            } => {
                 let (_, touched, _) = world.write_reach(seeds)?;
-                Ok(std::borrow::Cow::Owned(ordinary_judgments(
-                    world, &touched, reader,
-                )?))
+                if *full {
+                    let all = ordinary_judgments(world, &touched, reader, &world.judgments)?;
+                    return Ok(select_judgments(&all, names));
+                }
+                let selected = names
+                    .iter()
+                    .filter_map(|id| world.judgments.get_key_value(id));
+                for (id, body) in selected.clone() {
+                    if !validated.borrow().contains(id) {
+                        let ordinary = reader.get_or_init(|| world.reader.ordinary());
+                        crate::ordinary_findings::judgment_state(
+                            ordinary,
+                            &crate::ordinary_reader::ordinary(body),
+                        )?
+                        .finite_projection()?;
+                        validated.borrow_mut().insert(id.clone());
+                    }
+                }
+                ordinary_judgments(world, &touched, reader, selected)
             }
         }
     }
+}
+
+fn select_judgments(all: &J, names: &[String]) -> J {
+    J::Object(
+        names
+            .iter()
+            .filter_map(|id| all.get(id).map(|v| (id.clone(), v.clone())))
+            .collect(),
+    )
 }
 
 fn graph_document(
@@ -739,7 +824,12 @@ fn graph_document(
         }
     }
     let via = hit.iter().cloned().collect::<BTreeMap<_, _>>();
-    let judgments = ordinary_judgments(world, &touched, &std::cell::OnceCell::new())?;
+    let judgments = ordinary_judgments(
+        world,
+        &touched,
+        &std::cell::OnceCell::new(),
+        &world.judgments,
+    )?;
     let profile = capabilities.to_json()?["profile"].clone();
     Ok(json!({
         "hash":crate::identity::sha256(raw), "assessment_profile":profile,
@@ -749,10 +839,11 @@ fn graph_document(
     }))
 }
 
-fn ordinary_judgments<'a>(
+fn ordinary_judgments<'a, 'b>(
     world: &crate::public_ordinary_readers::World<'a>,
     touched: &BTreeSet<String>,
     ordinary: &std::cell::OnceCell<crate::ordinary_semantics::Reader<'a>>,
+    selected: impl IntoIterator<Item = (&'b String, &'b V)>,
 ) -> Result<J> {
     let mut judgments = JsonMap::new();
     // All three predicate readings (state, movement and evaluation) see this
@@ -762,7 +853,7 @@ fn ordinary_judgments<'a>(
             .get_or_init(|| world.reader.ordinary())
             .predicate(&crate::ordinary_reader::ordinary(pred))
     };
-    for (id, body) in &world.judgments {
+    for (id, body) in selected {
         let (tag, reason) = world.state_with_touched_using(id, touched, &evaluate)?;
         let pred = crate::ordinary_reader::predicate_of(body, world.reader.fields());
         judgments.insert(
@@ -2026,7 +2117,7 @@ mod tests {
     fn one_pending_assessment_matches_each_separate_target_in_both_profiles() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("GROUNDING.yaml");
-        let raw = b"schema: {deps: rests_on, snapshot: seen, predicate: wrong_if}\nknown:\n  p.a: {v: 4}\n  p.b: {v: 8}\njudgments:\n  d.review: {rests_on: [p.a, p.b], seen: {p.a: 1, p.b: 1}, verdict: go, wrong_if: 'p.b < 0'}\n";
+        let raw = b"schema: {deps: rests_on, snapshot: seen, predicate: wrong_if}\nknown:\n  p.a: {v: 4}\n  p.b: {v: 8}\njudgments:\n  d.review: {rests_on: [p.a, p.b], seen: {p.a: 1, p.b: 1}, verdict: go, wrong_if: 'p.b < 0'}\n  d.other: {rests_on: [p.a], seen: {p.a: 4}, verdict: ok, wrong_if: 'p.a > 99'}\n";
         let document = crate::history_yaml::decode_ordinary_source_value(raw)
             .unwrap()
             .projected();
@@ -2044,12 +2135,11 @@ mod tests {
             let mut tags = Vec::new();
             for seeds in [vec!["p.a".into()], vec!["p.b".into()], vec![]] {
                 let separate = graph(&bytes, &seeds, None)
-                    .map(|mut result| result["judgments"].take())
+                    .map(|result| json!({"d.review":result["judgments"]["d.review"]}))
                     .map_err(|e| e.0);
                 let judgments = match &shared {
                     Ok(reader) => reader
-                        .judgments(&seeds)
-                        .map(|values| values.into_owned())
+                        .judgments(&seeds, &["d.review".into(), "removed.id".into()])
                         .map_err(|e| e.0),
                     Err(error) => Err(error.clone()),
                 };
