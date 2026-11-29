@@ -255,7 +255,7 @@ impl Store {
         let row: (u64, Option<String>, Option<f64>, Option<String>, Option<f64>, Option<String>,Option<String>) = sql(tx.query_row(
             "SELECT generation,cursor_json,registration_until,registration_json,claim_until,blocker,capture_gap_json FROM sessions WHERE primary_id=?1",
             [primary], |r| Ok((r.get::<_,i64>(0)? as u64,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))
-        ))?;
+        ).optional())?.unwrap_or_default();
         let (generation, cursor, reg_until, registration, claim_until, blocker, gap_raw) = row;
         let (enabled, authority_ref) = settings;
         let registration: Option<C::Registration> =
@@ -377,19 +377,15 @@ impl Store {
     }
     pub fn status(&self, primary: &str) -> Result<C::Status> {
         C::check(C::valid_id(primary), "invalid primary id")?;
-        let writer = self.try_writer()?;
-        let writer_busy = writer.is_none();
         let mut c = self.connect()?;
-        let tx = sql(c.transaction_with_behavior(TransactionBehavior::Immediate))?;
-        self.session(&tx, primary)?;
+        let tx = sql(c.transaction())?;
         let mut st = self.status_tx(&tx, primary)?;
-        if writer_busy {
+        if st.enabled && self.try_writer()?.is_none() {
             st.state = "busy".into();
             st.blocker = Some("observer_writer_busy".into());
             st.bootstrap_required = false;
         }
         sql(tx.commit())?;
-        drop(writer);
         Ok(st)
     }
     /// Bounded diagnostic handles for primary recovery, without raw source text.

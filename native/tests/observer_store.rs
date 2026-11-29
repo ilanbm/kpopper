@@ -68,6 +68,21 @@ fn enabled_store(s: &Store) {
 }
 
 #[test]
+fn disabled_status_for_unseen_sessions_preserves_database_and_lockfiles() {
+    let (_temp, _record, s) = store();
+    enabled_store(&s);
+    s.disable().unwrap();
+    let before = std::fs::read(&s.path).unwrap();
+    let lock = s.path.with_file_name("writer.lock");
+    let had_lock = lock.exists();
+    let status = s.status("new-off-session").unwrap();
+    assert_eq!(status.state, "disabled");
+    assert_eq!(status.pending_events, 0);
+    assert_eq!(std::fs::read(&s.path).unwrap(), before);
+    assert_eq!(lock.exists(), had_lock);
+}
+
+#[test]
 fn capture_commits_cursor_and_events_atomically_and_deduplicates() {
     let (_temp, _record, s) = store();
     enabled_store(&s);
