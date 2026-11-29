@@ -157,6 +157,36 @@ impl Fixture {
 }
 
 #[test]
+fn registration_finds_a_unique_native_rollout_for_each_session_id() {
+    let f = Fixture::new();
+    let day = f.work.path().join("home/sessions/2026/11/30");
+    fs::create_dir_all(&day).unwrap();
+    let child_path = day.join("rollout-2026-11-30T09-00-00-observer.jsonl");
+    fs::rename(&f.child, &child_path).unwrap();
+    let other = day.join("rollout-2026-11-30T10-00-00-observer.jsonl");
+    fs::copy(&child_path, &other).unwrap();
+    let args = [
+        "register",
+        "--primary",
+        "primary",
+        "--observer",
+        "observer",
+        "--effort",
+        "high",
+    ];
+    let refused = f.run(&args, None, false);
+    assert!(
+        refused.to_string().contains("ambiguous native rollout"),
+        "{refused}"
+    );
+    assert!(f.status()["registration"].is_null());
+    fs::remove_file(other).unwrap();
+    f.run(&args, None, true);
+    assert_eq!(f.status()["registration"]["observer_id"], "observer");
+    assert!(!f.claim()["claim"].is_null());
+}
+
+#[test]
 fn live_attestation_failure_revokes_registration_and_offers_recovery() {
     let f = Fixture::setup(true);
     writeln!(

@@ -129,6 +129,58 @@ fn pin_rollout(path: &Path, sessions_root: &Path, session_id: &str) -> Result<Pa
     Ok(canonical)
 }
 
+// Discover filenames only, in the native sessions/YYYY/MM/DD layout. Open a
+// rollout for attestation only after its identity selects a unique file.
+fn discover_rollout(root: &Path, session_id: &str) -> Result<PathBuf> {
+    C::check(C::valid_id(session_id), "invalid rollout identity")?;
+    let suffix = format!("-{session_id}.jsonl");
+    let mut found = None;
+    let mut pending = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = pending.pop() {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let kind = entry.file_type()?;
+            if kind.is_dir() && depth < 3 {
+                let digits = if depth == 0 { 4 } else { 2 };
+                if name.len() == digits && name.bytes().all(|c| c.is_ascii_digit()) {
+                    pending.push((entry.path(), depth + 1));
+                }
+            } else if kind.is_file() && name.starts_with("rollout-") && name.ends_with(&suffix) {
+                C::check(
+                    found.is_none(),
+                    "ambiguous native rollout; supply its explicit path",
+                )?;
+                found = Some(entry.path());
+            }
+        }
+    }
+    found.ok_or_else(|| {
+        Error("native rollout unavailable; check the session ID and CODEX_HOME".into())
+    })
+}
+
+pub fn registration_paths(
+    primary: Option<PathBuf>,
+    observer: Option<PathBuf>,
+    primary_id: &str,
+    observer_id: &str,
+) -> Result<(PathBuf, PathBuf)> {
+    let root = canonical_sessions_root(&selected_codex_home()?)?;
+    let resolve = |path: Option<PathBuf>, id: &str| -> Result<PathBuf> {
+        let selected = match path {
+            Some(path) => path,
+            None => discover_rollout(&root, id)?,
+        };
+        pin_rollout(&selected, &root, id)
+    };
+    Ok((
+        resolve(primary, primary_id)?,
+        resolve(observer, observer_id)?,
+    ))
+}
+
 fn inspect_under_sessions_root(
     sessions_root: &Path,
     primary_path: &Path,

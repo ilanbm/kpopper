@@ -1,8 +1,8 @@
 # Native observer
 
-The native observer is an experimental, opt-in way for a Codex session to handle routine interpretation and supported knowledge retention for one kpopper record. It runs as a native child of the primary session and uses the primary's model provider and account. It is enabled for one record. Every eligible Codex primary session using that record captures its own inbox and bootstraps its own observer; other records are unaffected.
+The native observer is an experimental, opt-in way for a Codex session to handle routine interpretation and supported knowledge retention for one kpopper record. It runs as a native child on the primary session's model provider. The runtime also compares account IDs when the host exposes both. It is enabled for one record. Every eligible Codex primary session using that record captures its own inbox and bootstraps its own observer; other records are unaffected.
 
-Availability depends on a build that includes the observer commands and native host integration. The command surface below is the reviewed initial interface; verify it against `kpop observer --help` and the build's JSON responses before relying on a particular installation. No published release or global installation is implied.
+Use `kpop observer --help` to check whether your installed build includes this feature.
 
 ## Enable one record
 
@@ -19,7 +19,7 @@ The default local state directory is used by ordinary hooks. A custom state dire
 
 ## What happens after opt-in
 
-When the integrated feature is active, an eligible hook captures bounded transcript deltas and bootstraps a missing observer. A fresh startup capture includes the opening user prompt. Enabling on a resumed or forked session starts at the activation boundary and skips earlier history. Re-enabling skips the disabled interval while preserving events that were already pending. Only one observer can be active for a primary session. Hooks do not call a model or put event bodies in the primary's context.
+When the integrated feature is active, the command hook captures bounded transcript deltas. If an observer is missing, the hook gives the primary its session ID and an installed worker guide. The primary starts a built-in Codex worker and continues its task. The child registers using the native session IDs and reads its own inbox. A fresh startup capture includes the opening user prompt. Enabling on a resumed or forked session starts at the activation boundary and skips earlier history. Re-enabling skips the disabled interval while preserving events that were already pending. Only one observer can be active for a primary session. Hooks do not call a model or put event bodies in the primary's context.
 
 Registration and subsequent claim/complete/submit operations check actual native parent/child rollout metadata, the primary/provider route, `gpt-6-luna`, and the selected effort. If both parent and child account IDs are present, they must match; a mismatch blocks registration. If account IDs are absent, registration may proceed only when the parent relationship and provider route are independently verified, and status records `account_verified: false`. A failed live attestation revokes that registration and claim, preserves pending work, and reports a recovery blocker. There is no provider or model fallback.
 
@@ -31,7 +31,7 @@ Routine successful maintenance and receipts stay quiet. One positive delegation 
 
 ## Time, recovery and pending work
 
-The observer stops after 30 minutes or 36 consecutive empty waits, whichever comes first. A claim wait is bounded to 50 seconds. Pending events survive budget exhaustion, process exit, disable and rollback. Recovery is offered at most once per 30-minute epoch and at most twice per observed session-hour. These limits bound waiting and recovery; they do not guarantee that an idle primary will wake or recover immediately.
+The worker instructions require it to stop after 30 minutes or 36 consecutive empty waits, whichever comes first. A claim wait is bounded to 50 seconds. Pending events survive budget exhaustion, process exit, disable and rollback. Recovery is offered at most once per 30-minute epoch and at most twice per observed session-hour. These limits bound waiting and recovery; they do not guarantee that an idle primary will wake or recover immediately.
 
 Inspect the current state with:
 

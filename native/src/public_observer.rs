@@ -57,9 +57,9 @@ pub struct Register {
     #[arg(long)]
     pub observer: String,
     #[arg(long)]
-    pub primary_rollout: PathBuf,
+    pub primary_rollout: Option<PathBuf>,
     #[arg(long)]
-    pub observer_rollout: PathBuf,
+    pub observer_rollout: Option<PathBuf>,
     #[arg(long)]
     pub effort: String,
 }
@@ -516,9 +516,16 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
             value
         }
         Command::Register(a) => {
+            let (primary_rollout, observer_rollout) =
+                crate::observer_attestation::registration_paths(
+                    a.primary_rollout.as_deref().map(|p| absolute(cwd, p)),
+                    a.observer_rollout.as_deref().map(|p| absolute(cwd, p)),
+                    &a.primary,
+                    &a.observer,
+                )?;
             let proof = crate::observer_attestation::inspect(
-                &absolute(cwd, &a.primary_rollout),
-                &absolute(cwd, &a.observer_rollout),
+                &primary_rollout,
+                &observer_rollout,
                 &a.primary,
                 &a.observer,
                 &a.effort,
@@ -531,8 +538,8 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
             private_json(
                 &binding_path,
                 &serde_json::to_value(LiveAttestation {
-                    primary_rollout: absolute(cwd, &a.primary_rollout).canonicalize()?,
-                    observer_rollout: absolute(cwd, &a.observer_rollout).canonicalize()?,
+                    primary_rollout,
+                    observer_rollout,
                     metadata_sha256: proof.metadata_sha256,
                     registration_sha256: proof.registration.attestation_sha256.clone(),
                 })?,
@@ -898,7 +905,15 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
             )
             .unwrap_or(false)
         {
-            let mut message = "Routine knowledge retention is delegated to the native observer under this record's explicit authority; do not issue primary per-entry retention instructions. No attested observer is active. Read skills/kpopper/OBSERVER.md, then bootstrap or recover and verify one native gpt-6-luna child on this primary session's provider before interpreting retained material.".to_owned();
+            let guide = std::env::var("KPOPPER_OBSERVER_GUIDE")
+                .unwrap_or_else(|_| "OBSERVER.md beside the installed kpopper SKILL.md".into());
+            let mut message = format!(
+                "Routine knowledge retention is delegated under this record's enabled authority. \
+                 Primary session {primary}: bootstrap or recover one native worker named observer \
+                 (gpt-6-luna, high effort, fresh context, same provider). Give it this primary ID, \
+                 the workspace, existing maintenance authority and the installed guide {guide:?}. \
+                 Continue the user's work immediately after spawning. The child registers itself."
+            );
             if let Some(attention) = attention_message(&status) {
                 message.push(' ');
                 message.push_str(attention);
