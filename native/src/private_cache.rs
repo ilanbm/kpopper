@@ -69,6 +69,41 @@ fn private_child(base: &Path, access: Access) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
+fn framework_path(path: &Path) -> Option<PathBuf> {
+    use std::{
+        ffi::OsString,
+        path::{Component, Prefix},
+    };
+
+    let mut components = path.components();
+    let Component::Prefix(prefix) = components.next()? else {
+        return None;
+    };
+    let mut plain = match prefix.kind() {
+        Prefix::Disk(_) | Prefix::UNC(_, _) => return Some(path.to_owned()),
+        Prefix::VerbatimDisk(letter) => PathBuf::from(format!("{}:\\", char::from(letter))),
+        Prefix::VerbatimUNC(server, share) => {
+            let mut root = OsString::from(r"\\");
+            root.push(server);
+            root.push(r"\");
+            root.push(share);
+            PathBuf::from(root)
+        }
+        _ => return None,
+    };
+    for component in components {
+        match component {
+            Component::RootDir => {}
+            Component::Normal(name) => plain.push(name),
+            _ => return None,
+        }
+    }
+    // DOS normalization can change the meaning of a verbatim path. Check
+    // the directory identity before passing the spelling to .NET Framework.
+    same_file::is_same_file(path, &plain).ok()?.then_some(plain)
+}
+
+#[cfg(windows)]
 fn private_child(base: &Path, access: Access) -> Option<PathBuf> {
     use std::os::windows::fs::MetadataExt;
     let anchor = ["USERPROFILE", "LOCALAPPDATA"]
@@ -98,8 +133,8 @@ fn private_child(base: &Path, access: Access) -> Option<PathBuf> {
             "-Command",
             include_str!("private_cache_windows.ps1"),
         ])
-        .env("KPOPPER_CACHE_PARENT", base)
-        .env("KPOPPER_CACHE_ANCHOR", anchor)
+        .env("KPOPPER_CACHE_PARENT", framework_path(base)?)
+        .env("KPOPPER_CACHE_ANCHOR", framework_path(&anchor)?)
         .env(
             "KPOPPER_CACHE_CREATE",
             if access == Access::Create { "1" } else { "0" },
@@ -177,7 +212,7 @@ fn a_cache_with_an_extra_read_grant_is_not_reused() {
     assert!(
         std::process::Command::new(shell)
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .env("KPOPPER_TEST_CACHE_ACL", &private)
+            .env("KPOPPER_TEST_CACHE_ACL", framework_path(&private).unwrap())
             .status()
             .unwrap()
             .success()
