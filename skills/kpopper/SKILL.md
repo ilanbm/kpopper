@@ -51,7 +51,7 @@ by the session doing the work:
 
 The [record skill](../record/SKILL.md) is where these are written; the [shape reference](references/shape.md) shows the file they land in.
 
-In Codex, the [native observer](OBSERVER.md) handles authorized retention by default for an existing record. Follow the supplied bootstrap when the current task permits maintenance. `kpop observer disable` opts the record out.
+In an authorized Codex primary session, the observer bootstrap asks you to spawn one native subagent named `observer`. Give it the [worker guide](OBSERVER.md) and the scope of the existing retention instruction, then continue the foreground task. `kpop observer disable` opts the record out.
 
 ## Which skill, when
 

@@ -4,10 +4,10 @@ In Codex, the primary hands authorized routine knowledge retention to one native
 
 ## Claim a batch
 
-The primary requests a worker with model `gpt-6-luna`, effort `high`, `fork_turns="none"` and the same provider. The native worker uses its own `CODEX_THREAD_ID`. Work in the supplied workspace. Run registration and the initial claim in **one tool call**. In the shell example, set `bin` to the supplied absolute kpop path and `primary` to the supplied primary ID. Set `authority` to the specific existing user or project instruction delegated by the primary. It applies to this session. For standing authority covering this opening or resume, use `--include-since-bootstrap` as shown. For a narrower grant that starts now, omit that flag. The workspace selects its existing record.
+The primary requests a worker with model `gpt-6-luna`, effort `high`, `fork_turns="none"` and the same provider. The native worker uses its own `CODEX_THREAD_ID`. Work in the supplied workspace. Run registration and the initial claim in **one tool call**. Set `bin` to the supplied absolute kpop path, `primary` to the supplied primary ID and `authority` to the user or project instruction delegated for this session. If the primary confirms standing authority covering this opening or resume, set `scope_flag=--include-since-bootstrap`. Leave `scope_flag` empty for permission starting now. The workspace selects its existing record.
 
 ```sh
-registration=$("$bin" observer register --primary "$primary" --observer "$CODEX_THREAD_ID" --effort high --authority-ref "$authority" --include-since-bootstrap) || {
+registration=$("$bin" observer register --primary "$primary" --observer "$CODEX_THREAD_ID" --effort high --authority-ref "$authority" ${scope_flag:+"$scope_flag"}) || {
   printf '%s\n' "$registration"
   exit 1
 }
