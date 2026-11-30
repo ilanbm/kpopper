@@ -119,13 +119,16 @@ impl Fixture {
         output.stdout
     }
     fn register(&self) {
+        self.register_as("observer");
+    }
+    fn register_as(&self, observer: &str) {
         self.run(
             &[
                 "register",
                 "--primary",
                 "primary",
                 "--observer",
-                "observer",
+                observer,
                 "--primary-rollout",
                 self.transcript.to_str().unwrap(),
                 "--observer-rollout",
@@ -138,13 +141,16 @@ impl Fixture {
         );
     }
     fn claim(&self) -> Value {
+        self.claim_for("observer")
+    }
+    fn claim_for(&self, observer: &str) -> Value {
         self.run(
             &[
                 "claim",
                 "--primary",
                 "primary",
                 "--observer",
-                "observer",
+                observer,
                 "--wait-seconds",
                 "0",
             ],
@@ -513,12 +519,17 @@ fn post_spawn_handoff_only_marks_the_successful_native_observer_handle_once() {
 
 #[test]
 fn direct_messages_are_scoped_to_the_healthy_observer_and_allow_replies_to_its_blocker() {
+    use fs2::FileExt;
+    use kpop_native::{observer_contract::Claim, observer_store::Store};
     let f = Fixture::setup_mode(false, false);
+    let observer_id = "d5789a88-bfed-40b3-9242-af2684b11a66";
     let mut child: Vec<Value> = fs::read_to_string(&f.child).unwrap().lines()
         .map(|line| serde_json::from_str(line).unwrap()).collect();
+    child[0]["payload"]["id"] = json!(observer_id);
     child[0]["payload"]["source"]["subagent"]["thread_spawn"]["agent_path"] = json!("/root/observer");
     let lines: Vec<_> = child.iter().map(Value::to_string).collect();
     fs::write(&f.child, format!("{}\n", lines.join("\n"))).unwrap();
+    f.append("A second event can ask the primary for a decision.");
     f.hook();
     let before = |tool: &str, target: &str, child: bool| {
         let mut event = json!({"cwd": f.work.path(), "session_id":"primary",
@@ -528,14 +539,33 @@ fn direct_messages_are_scoped_to_the_healthy_observer_and_allow_replies_to_its_b
     };
     let send = "collaborationsend_message";
     assert!(before(send,"observer",false).is_null());
-    f.register();
+    f.register_as(observer_id);
+    assert_eq!(before(send,observer_id,false)["hookSpecificOutput"]["permissionDecision"],"deny");
     assert_eq!(before(send,"observer",false)["hookSpecificOutput"]["permissionDecision"],"deny");
     assert_eq!(before(send,"/root/observer",false)["hookSpecificOutput"]["permissionDecision"],"deny");
     assert!(before(send,"reviewer",false).is_null());
     assert!(before(send,"/root",true).is_null());
     assert!(before("collaborationlist_agents","observer",false).is_null());
-    f.complete(&f.claim(), "needs_primary");
+    let leased = f.claim_for(observer_id);
+    let claim: Claim = serde_json::from_value(leased["claim"].clone()).unwrap();
+    let path = std::path::Path::new(leased["claim_file"].as_str().unwrap());
+    let layout = path.parent().unwrap().parent().unwrap();
+    let store = Store::existing(&f.work.path().join("GROUNDING.yaml"), Some(layout), f.work.path())
+        .unwrap().unwrap();
+    let event = &claim.events[0];
+    let report = json!({"report":{},"selections":[{"event_id":event.id,"quote":event.text}]});
+    store.submit(&claim, std::slice::from_ref(&event.id), 0, &report, |_| {
+        assert_eq!(f.status()["state"], "busy");
+        assert_eq!(before(send,observer_id,false)["hookSpecificOutput"]["permissionDecision"], "deny");
+        Ok(json!({"state":"applied"}))
+    }).unwrap();
+
+    f.complete(&f.claim_for(observer_id), "needs_primary");
+    let writer = fs::OpenOptions::new().read(true).write(true).open(path.with_file_name("writer.lock")).unwrap();
+    writer.lock_exclusive().unwrap();
+    assert_eq!(f.status()["state"], "busy");
     assert!(before(send,"observer",false).is_null());
+    drop(writer);
     f.run(&["disable"],None,true);
     assert!(before(send,"observer",false).is_null());
 }

@@ -430,6 +430,35 @@ impl Store {
             .transpose()?;
         Ok(registration.is_none_or(|r| r.parent_id == primary))
     }
+    /// A record-wide writer lock does not by itself invite a message. Inspect
+    /// this session's explicit requests before distinguishing an active write
+    /// from an abandoned prepared submission.
+    pub(crate) fn routine_message_recipient(&self, primary: &str) -> Result<Option<C::Registration>> {
+        C::check(C::valid_id(primary), "invalid primary id")?;
+        let c = self.connect()?;
+        let row: Option<(String, String, bool)> = sql(c.query_row(
+            "SELECT s.registration_json, s.cursor_json,
+                    EXISTS (SELECT 1 FROM submissions w WHERE w.primary_id=s.primary_id AND w.state='in_flight')
+             FROM sessions s CROSS JOIN settings cfg
+             WHERE cfg.singleton=1 AND cfg.enabled=1 AND length(trim(cfg.authority_ref))>0
+               AND s.primary_id=?1 AND s.registration_until>?2 AND s.registration_json IS NOT NULL
+               AND s.cursor_json IS NOT NULL AND s.activation_required=0
+               AND s.capture_blocked_cursor_json IS NULL AND s.blocker IS NULL
+               AND NOT EXISTS (SELECT 1 FROM events e WHERE e.primary_id=s.primary_id
+                   AND e.state IN ('needs_primary','project_captured','reconciliation_required'))
+               AND NOT EXISTS (SELECT 1 FROM submissions w WHERE w.primary_id=s.primary_id
+                   AND w.state='reconciliation_required')",
+            params![primary, now()],
+            |read| Ok((read.get(0)?, read.get(1)?, read.get(2)?)),
+        ).optional())?;
+        let Some((registration, cursor, in_flight)) = row else { return Ok(None) };
+        if in_flight && self.try_writer()?.is_some() {
+            return Ok(None);
+        }
+        let _: C::Cursor = serde_json::from_str(&cursor)?;
+        let registration: C::Registration = serde_json::from_str(&registration)?;
+        Ok((registration.parent_id == primary).then_some(registration))
+    }
     /// Bounded diagnostic handles for primary recovery, without raw source text.
     pub fn attention(&self, primary: &str) -> Result<Vec<V>> {
         C::check(C::valid_id(primary), "invalid primary id")?;

@@ -1092,18 +1092,9 @@ fn healthy_observer_message(payload: &Value, cwd: &Path, primary: &str) -> Resul
     }
     let Some(target) = payload["tool_input"]["target"].as_str() else { return Ok(false) };
     let Some(store) = Store::for_workspace_hook(cwd)? else { return Ok(false) };
-    let status = store.status(primary)?;
-    if !status.enabled || status.state != "active" || status.bootstrap_required {
-        return Ok(false);
-    }
-    let Some(registration) = status.registration else { return Ok(false) };
+    let Some(registration) = store.routine_message_recipient(primary)? else { return Ok(false) };
     let by_name = matches!(target, "observer" | "/root/observer");
     if !by_name && target != registration.observer_id {
-        return Ok(false);
-    }
-    if registration.parent_id != primary || !store.owns_routine_retention(primary)?
-        || store.capture_gap(primary)?.is_some()
-    {
         return Ok(false);
     }
     let proof = inspect_live_attestation(&store, cwd, primary, &registration.observer_id, &registration)?;
