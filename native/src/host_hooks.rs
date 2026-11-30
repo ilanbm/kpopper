@@ -411,7 +411,13 @@ fn words(text: &str) -> BTreeSet<String> {
     }
     out
 }
-fn entries(record: &Path, workspace: &Path) -> Result<BTreeMap<String, Entry>> {
+fn entries(
+    record: &Path,
+    workspace: &Path,
+) -> Result<(
+    BTreeMap<String, Entry>,
+    crate::source_capture::OrdinaryCapture,
+)> {
     let capture = crate::source_capture::capture_ordinary_source(
         &[record.to_owned()],
         workspace,
@@ -466,8 +472,9 @@ fn entries(record: &Path, workspace: &Path) -> Result<BTreeMap<String, Entry>> {
         }
     }
     capture.verify()?;
-    Ok(out)
+    Ok((out, capture))
 }
+
 fn hits(prompt: &str, index: &BTreeMap<String, Entry>) -> Vec<String> {
     let prompt = prompt.to_lowercase();
     let pw = words(&prompt);
@@ -506,29 +513,31 @@ fn hits(prompt: &str, index: &BTreeMap<String, Entry>) -> Vec<String> {
 }
 fn reminder(
     location: &crate::public_workspace::Location,
+    capture: &crate::source_capture::OrdinaryCapture,
     sid: &str,
     state: &Map<String, J>,
     turn: u64,
     host: Option<&str>,
 ) -> Option<String> {
     let mark = crate::session_activity::temporary_directory().join(format!("kpopper-base-{sid}"));
-    crate::public_session::run(
-        "reminder",
-        &crate::public_session::Options {
-            state_path: mark,
-            paths: vec![location.record.clone()],
-            turns: turn,
-            host: host.map(str::to_owned),
-            nudged_at: state.get("nudged_turn").and_then(J::as_u64),
-            session: None,
-        },
+    crate::session_gate::reminder_for_source(
+        &mark,
         &location.workspace,
-        crate::source_capture::ReadMode::Live,
+        turn,
+        state.get("nudged_turn").and_then(J::as_u64),
+        host,
+        || {
+            capture.verify()?;
+            Ok(crate::session_gate::source_digest(
+                capture,
+                std::slice::from_ref(&location.record),
+            ))
+        },
     )
     .ok()
-    .map(|output| output.text)
-    .filter(|text| !text.is_empty())
+    .flatten()
 }
+
 fn ground(payload: &J, host: Option<&str>, mode: Option<&str>) -> Result<Output> {
     if suppressed(payload) {
         return Ok(empty());
@@ -592,7 +601,7 @@ fn ground(payload: &J, host: Option<&str>, mode: Option<&str>) -> Result<Output>
     if location.status != "found" {
         return Ok(empty());
     }
-    let index = entries(&location.record, &location.workspace)?;
+    let (index, capture) = entries(&location.record, &location.workspace)?;
     let turn = state.get("turns").and_then(J::as_u64).unwrap_or(0) + 1;
     state.insert("turns".into(), json!(turn));
     let digests = index
@@ -631,7 +640,7 @@ fn ground(payload: &J, host: Option<&str>, mode: Option<&str>) -> Result<Output>
         named.insert(id.clone(), json!({"turn":turn}));
         read.remove(id);
     }
-    let soft = reminder(&location, sid, &state, turn, host);
+    let soft = reminder(&location, &capture, sid, &state, turn, host);
     if soft.is_some() {
         state.insert("nudged_turn".into(), json!(turn));
     }
@@ -732,7 +741,7 @@ fn edit(payload: &J, host: Option<&str>) -> Result<Output> {
     {
         return Ok(empty());
     }
-    let index = entries(&location.record, &location.workspace)?;
+    let (index, _) = entries(&location.record, &location.workspace)?;
     let mut sources = vec![];
     let mut measured = vec![];
     for (id, e) in &index {

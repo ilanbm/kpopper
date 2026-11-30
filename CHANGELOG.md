@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- Sessions with a backlog check pending findings in delivery order until the next batch is full. Other sessions can receive or acknowledge notices while the record is being checked.
+- Prompt grounding reuses the record it just checked when deciding whether a recording reminder is due. Both improvements apply automatically.
+
 ### Experimental
 
 - Codex sessions can delegate routine knowledge retention to a native worker while
