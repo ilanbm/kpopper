@@ -66,6 +66,10 @@ Keep raw captures and temporary claim/report files in the private runtime direct
 
 ## Limits
 
+This version accepts native session transcripts up to 64 MiB each. A larger
+primary or child transcript can block capture or registration. Inspect
+`observer status` and resume normal project maintenance if that limit is reached.
+
 The transcript format is host-provided and may change. Unknown or malformed content must stop at a visible blocker without advancing past it. Capture has per-event, per-batch and per-record pending limits; over-capacity work stays pending or blocked rather than silently disappearing. Secret detection is bounded and cannot guarantee every secret is identified.
 
 This is an initial local experiment. It does not claim zero recovery cost, permanent waiting, guaranteed idle wake, universal secret detection, atomic canonical write plus inbox acknowledgement, or generalized knowledge quality. Successful hook delivery, a candidate build, or local model metadata does not establish a published release or global activation.

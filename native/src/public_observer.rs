@@ -178,6 +178,46 @@ fn submit_reply(mut completion: C::Completion, compact: bool) -> Result<Value> {
 fn selected_record(options: &CommandOptions, cwd: &Path) -> Result<PathBuf> {
     Ok(crate::ingestion_orchestration::selected_record(options.record.as_deref(), cwd)?.0)
 }
+
+fn diagnostic_status(options: &CommandOptions, cwd: &Path, primary: &str) -> Result<Value> {
+    C::check(C::valid_id(primary), "invalid primary id")?;
+    let records = match options.record.as_deref() {
+        Some(path) => crate::project_modes::write_paths(&[absolute(cwd, path)], cwd)?,
+        None => crate::public_workspace::records(cwd)?,
+    };
+    let [record] = records.as_slice() else {
+        return Err(Error("observer requires one record path".into()));
+    };
+    let existing = Store::existing(record, options.state_dir.as_deref(), cwd)?;
+    let (status, attention, gap) = match existing {
+        Some(store) => (
+            store.status(primary)?,
+            store.attention(primary)?,
+            store.capture_gap(primary)?,
+        ),
+        None => (
+            C::Status {
+                enabled: false,
+                primary_id: primary.to_owned(),
+                authority_ref: None,
+                generation: 0,
+                registration: None,
+                state: "disabled".into(),
+                pending_events: 0,
+                pending_bytes: 0,
+                cursor: None,
+                blocker: None,
+                bootstrap_required: false,
+            },
+            Vec::new(),
+            None,
+        ),
+    };
+    let mut value = serde_json::to_value(status)?;
+    value["attention"] = serde_json::to_value(attention)?;
+    value["capture_gap"] = serde_json::to_value(gap)?;
+    Ok(value)
+}
 fn store(options: &CommandOptions, cwd: &Path) -> Result<Store> {
     Store::create(
         &selected_record(options, cwd)?,
@@ -508,13 +548,7 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
             store(options, cwd)?.disable()?;
             json!({"enabled":false})
         }
-        Command::Status(a) => {
-            let store = store(options, cwd)?;
-            let mut value = serde_json::to_value(store.status(&a.primary)?)?;
-            value["attention"] = serde_json::to_value(store.attention(&a.primary)?)?;
-            value["capture_gap"] = serde_json::to_value(store.capture_gap(&a.primary)?)?;
-            value
-        }
+        Command::Status(a) => diagnostic_status(options, cwd, &a.primary)?,
         Command::Register(a) => {
             let (primary_rollout, observer_rollout) =
                 crate::observer_attestation::registration_paths(

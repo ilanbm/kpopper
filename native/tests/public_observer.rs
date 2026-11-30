@@ -157,6 +157,36 @@ impl Fixture {
 }
 
 #[test]
+fn status_of_existing_record_before_opt_in_creates_no_state() {
+    let work = tempfile::tempdir().unwrap();
+    let record = work.path().join("GROUNDING.yaml");
+    fs::write(&record, "known:\n  seed: {v: 1}\n").unwrap();
+    for path in [None, Some(&record)] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kpop"));
+        cmd.args(["observer", "status", "--primary", "fresh"]);
+        if let Some(record) = path {
+            cmd.arg("--record").arg(record);
+        }
+        let output = cmd
+            .current_dir(work.path())
+            .env("XDG_STATE_HOME", work.path().join("state"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["value"]["state"], "disabled");
+        assert_eq!(value["value"]["attention"], json!([]));
+        assert!(value["value"]["capture_gap"].is_null());
+        assert!(!work.path().join("state").exists());
+        assert!(!work.path().join(".kpopper/project.lock").exists());
+    }
+}
+
+#[test]
 fn hook_in_a_never_enabled_workspace_creates_no_project_or_observer_state() {
     let fixture = Fixture::new();
     let work = tempfile::tempdir().unwrap();
