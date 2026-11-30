@@ -270,7 +270,7 @@ fn writer_lock_makes_registration_and_purge_report_busy() {
             .unwrap();
         use fs2::FileExt;
         f.lock_exclusive().unwrap();
-        thread::sleep(Duration::from_millis(300));
+        thread::sleep(Duration::from_millis(700));
     });
     thread::sleep(Duration::from_millis(40));
     let st = s
@@ -286,8 +286,8 @@ fn writer_lock_makes_registration_and_purge_report_busy() {
                 account_verified: true,
             },
         )
-        .unwrap();
-    assert_eq!(st.state, "busy");
+        .unwrap_err();
+    assert_eq!(st.0, "observer_writer_busy");
     s.disable().unwrap();
     assert!(s.purge("primary1", "primary1").is_err());
     lock.join().unwrap();
@@ -344,7 +344,10 @@ fn live_submit_lock_prevents_claim_replacement_and_suppresses_bootstrap() {
         attestation_sha256: "d".repeat(64),
         account_verified: true,
     };
-    assert_eq!(s.register("primary1", replacement).unwrap().state, "busy");
+    assert_eq!(
+        s.register("primary1", replacement).unwrap_err().0,
+        "observer_writer_busy"
+    );
     continue_tx.send(()).unwrap();
     assert!(matches!(
         writer.join().unwrap().outcome,
@@ -1486,4 +1489,212 @@ fn initial_mid_session_opt_in_requires_and_accepts_empty_epoch_boundary() {
     s.capture_epoch("primary1", generation, None, &boundary, true)
         .unwrap();
     assert_eq!(s.status("primary1").unwrap().pending_events, 0);
+}
+
+#[test]
+fn idle_claim_polling_is_read_only_until_heartbeat_due_and_still_fenced() {
+    let (_temp, _record, s) = store();
+    enabled_store(&s);
+    register(&s, "idleprimary", "idleobserver");
+    let db = rusqlite::Connection::open(&s.path).unwrap();
+    let version = || {
+        db.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    assert!(
+        s.claim("idleprimary", "idleobserver", 0.25)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        version(),
+        before,
+        "empty polling must not commit heartbeat writes"
+    );
+    db.execute("UPDATE sessions SET registration_until=registration_until-61 WHERE primary_id='idleprimary'", []).unwrap();
+    let before = version();
+    assert!(
+        s.claim("idleprimary", "idleobserver", 0.25)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        version(),
+        before + 1,
+        "one due heartbeat, then read-only polls"
+    );
+    db.execute(
+        "UPDATE sessions SET registration_until=0 WHERE primary_id='idleprimary'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        s.claim("idleprimary", "idleobserver", 0.0)
+            .unwrap_err()
+            .0
+            .contains("expired")
+    );
+    s.disable().unwrap();
+    assert!(
+        s.claim("idleprimary", "idleobserver", 0.0)
+            .unwrap_err()
+            .0
+            .contains("disabled")
+    );
+}
+
+fn hold_writer(s: &Store, duration: Duration) -> thread::JoinHandle<()> {
+    let path = s.path.parent().unwrap().join("writer.lock");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = thread::spawn(move || {
+        use fs2::FileExt;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        file.lock_exclusive().unwrap();
+        tx.send(()).unwrap();
+        thread::sleep(duration);
+    });
+    rx.recv().unwrap();
+    handle
+}
+
+#[test]
+fn registration_release_and_revocation_survive_short_shared_writer_contention() {
+    let (_temp, _record, s) = store();
+    enabled_store(&s);
+    register(&s, "primary1", "observer1");
+    let lock = hold_writer(&s, Duration::from_millis(80));
+    register(&s, "primary1", "observer1");
+    lock.join().unwrap();
+    let lock = hold_writer(&s, Duration::from_millis(80));
+    let released = s.release("primary1", "observer1").unwrap();
+    lock.join().unwrap();
+    assert!(released.registration.is_none());
+    register(&s, "primary1", "observer1");
+    let current = s.status("primary1").unwrap();
+    let lock = hold_writer(&s, Duration::from_millis(80));
+    let revoked = s
+        .revoke_registration("primary1", current.generation, "observer1", &"c".repeat(64))
+        .unwrap();
+    lock.join().unwrap();
+    assert!(revoked.registration.is_none());
+    assert_eq!(
+        revoked.blocker.as_deref(),
+        Some("observer_attestation_failed")
+    );
+}
+
+#[test]
+fn busy_mutations_fail_explicitly_without_changing_registration() {
+    let (_temp, _record, s) = store();
+    enabled_store(&s);
+    register(&s, "primary1", "observer1");
+    let before = s.status("primary1").unwrap();
+    let lock = hold_writer(&s, Duration::from_millis(900));
+    assert_eq!(
+        s.release("primary1", "observer1").unwrap_err().0,
+        "observer_writer_busy"
+    );
+    assert_eq!(
+        s.revoke_registration("primary1", before.generation, "observer1", &"c".repeat(64))
+            .unwrap_err()
+            .0,
+        "observer_writer_busy"
+    );
+    assert_eq!(
+        s.retry_known_non_applied("primary1", &["event1".into()], 0)
+            .unwrap_err()
+            .0,
+        "observer_writer_busy"
+    );
+    lock.join().unwrap();
+    let after = s.status("primary1").unwrap();
+    assert_eq!(after.generation, before.generation);
+    assert_eq!(after.registration, before.registration);
+}
+
+#[test]
+fn two_primary_workers_retry_contention_without_overlapping_real_writes() {
+    let (_temp, _record, s) = store();
+    enabled_store(&s);
+    for (primary, observer, id) in [
+        ("primary1", "observer1", "event1"),
+        ("primary2", "observer2", "event2"),
+    ] {
+        s.capture(
+            primary,
+            None,
+            &batch(vec![event(id, primary, "source fact", 0)], 20),
+        )
+        .unwrap();
+        register(&s, primary, observer);
+    }
+    let first = s.claim("primary1", "observer1", 0.0).unwrap().unwrap();
+    let second = s.claim("primary2", "observer2", 0.0).unwrap().unwrap();
+    let report = |id| json!({"report":{"target":"facts.count","value":1},"selections":[{"event_id":id,"quote":"source fact"}]});
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+    let writer_store = s.clone();
+    let writer = thread::spawn(move || {
+        writer_store
+            .submit(&first, &["event1".into()], 0, &report("event1"), |_| {
+                tx.send(()).unwrap();
+                finish_rx.recv().unwrap();
+                Ok(json!({"state":"applied"}))
+            })
+            .unwrap()
+    });
+    rx.recv().unwrap();
+    let mut calls = 0;
+    assert_eq!(
+        s.submit(&second, &["event2".into()], 0, &report("event2"), |_| {
+            calls += 1;
+            Ok(json!({"state":"applied"}))
+        })
+        .unwrap_err()
+        .0,
+        "observer_writer_busy"
+    );
+    assert_eq!(calls, 0);
+    assert_eq!(s.status("primary2").unwrap().pending_events, 1);
+    finish_tx.send(()).unwrap();
+    assert!(matches!(
+        writer.join().unwrap().outcome,
+        C::Outcome::Applied
+    ));
+    let done = s
+        .submit(&second, &["event2".into()], 0, &report("event2"), |_| {
+            calls += 1;
+            Ok(json!({"state":"applied"}))
+        })
+        .unwrap();
+    assert_eq!(calls, 1);
+    assert!(matches!(done.outcome, C::Outcome::Applied));
+    assert_eq!(s.status("primary2").unwrap().pending_events, 0);
+}
+
+#[test]
+fn idle_read_poll_observes_capture_arriving_during_wait() {
+    let (_temp, _record, s) = store();
+    enabled_store(&s);
+    register(&s, "primary1", "observer1");
+    let capture_store = s.clone();
+    let capture = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(80));
+        capture_store
+            .capture(
+                "primary1",
+                None,
+                &batch(vec![event("event1", "primary1", "new fact", 0)], 20),
+            )
+            .unwrap();
+    });
+    let claim = s.claim("primary1", "observer1", 2.0).unwrap().unwrap();
+    capture.join().unwrap();
+    assert_eq!(claim.events.len(), 1);
+    assert_eq!(claim.events[0].id, "event1");
 }

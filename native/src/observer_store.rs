@@ -829,8 +829,8 @@ impl Store {
     }
     pub fn register(&self, primary: &str, registration: C::Registration) -> Result<C::Status> {
         C::check(C::valid_id(primary), "invalid primary id")?;
-        let Some(_lock) = self.try_writer()? else {
-            return self.status_busy(primary);
+        let Some(_lock) = self.writer_with_retry()? else {
+            return Err(Error("observer_writer_busy".into()));
         };
         C::check(
             registration.parent_id == primary && C::valid_id(&registration.observer_id),
@@ -871,11 +871,35 @@ impl Store {
         sql(tx.commit())?;
         Ok(st)
     }
-    fn status_busy(&self, primary: &str) -> Result<C::Status> {
-        let mut s = self.status(primary)?;
-        s.state = "busy".into();
-        s.blocker = Some("observer_writer_busy".into());
-        Ok(s)
+    // Idle waits are reads. Refresh the registration at most once per minute;
+    // actual claims still acquire the shared writer lock and revalidate everything.
+    fn idle_claim(&self, primary: &str, observer: &str) -> Result<bool> {
+        let mut c = self.connect()?;
+        let tx = sql(c.transaction())?;
+        let enabled: i64 = sql(tx.query_row(
+            "SELECT enabled FROM settings WHERE singleton=1",
+            [],
+            |r| r.get(0),
+        ))?;
+        if enabled == 0 {
+            return Ok(false);
+        }
+        let row: Option<(Option<String>, Option<f64>, bool)> = sql(tx.query_row(
+            "SELECT registration_json,registration_until,EXISTS(SELECT 1 FROM events WHERE primary_id=?1 AND state IN ('pending','reconciliation_required')) FROM sessions WHERE primary_id=?1",
+            [primary], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional())?;
+        let Some((raw, until, pending)) = row else {
+            return Ok(false);
+        };
+        let reg: Option<C::Registration> = raw.map(|s| serde_json::from_str(&s)).transpose()?;
+        let current = now();
+        let idle = reg
+            .as_ref()
+            .is_some_and(|r| r.observer_id == observer && r.parent_id == primary)
+            && !pending
+            && until.is_some_and(|u| u > current + C::REGISTRATION_SECONDS - 60.0);
+        sql(tx.commit())?;
+        Ok(idle)
     }
     pub fn claim(
         &self,
@@ -893,6 +917,12 @@ impl Store {
         )?;
         let deadline = std::time::Instant::now() + Duration::from_secs_f64(wait_seconds);
         loop {
+            if self.idle_claim(primary, observer)? {
+                if !wait_tick(deadline) {
+                    return Ok(None);
+                }
+                continue;
+            }
             let writer = match self.try_writer()? {
                 Some(lock) => lock,
                 None => {
@@ -1565,8 +1595,8 @@ impl Store {
                     == event_ids.len(),
             "invalid known non-applied retry identity",
         )?;
-        let Some(_lock) = self.try_writer()? else {
-            return self.status_busy(primary);
+        let Some(_lock) = self.writer_with_retry()? else {
+            return Err(Error("observer_writer_busy".into()));
         };
         let group = crate::identity::sha256(&serde_json::to_vec(
             &event_ids.iter().map(|id| json!(id)).collect::<Vec<_>>(),
@@ -1657,7 +1687,7 @@ impl Store {
             "invalid captured group",
         )?;
         let Some(_lock) = self.writer_with_retry()? else {
-            return self.status_busy(primary);
+            return Err(Error("observer_writer_busy".into()));
         };
         let group = crate::identity::sha256(&serde_json::to_vec(event_ids)?);
         let mut connection = self.connect()?;
@@ -1727,7 +1757,7 @@ impl Store {
             "invalid completed needs-primary group",
         )?;
         let Some(_lock) = self.writer_with_retry()? else {
-            return self.status_busy(primary);
+            return Err(Error("observer_writer_busy".into()));
         };
         let mut c = self.connect()?;
         let tx = sql(c.transaction_with_behavior(TransactionBehavior::Immediate))?;
@@ -1828,7 +1858,7 @@ impl Store {
             "invalid attestation revocation identity",
         )?;
         let Some(_lock) = self.writer_with_retry()? else {
-            return self.status_busy(primary);
+            return Err(Error("observer_writer_busy".into()));
         };
         let mut c = self.connect()?;
         let tx = sql(c.transaction_with_behavior(TransactionBehavior::Immediate))?;
@@ -1859,8 +1889,8 @@ impl Store {
         Ok(status)
     }
     pub fn release(&self, primary: &str, observer: &str) -> Result<C::Status> {
-        let Some(_lock) = self.try_writer()? else {
-            return self.status_busy(primary);
+        let Some(_lock) = self.writer_with_retry()? else {
+            return Err(Error("observer_writer_busy".into()));
         };
         let mut c = self.connect()?;
         let tx = sql(c.transaction_with_behavior(TransactionBehavior::Immediate))?;
@@ -1887,7 +1917,7 @@ impl Store {
             primary == confirm_primary && C::valid_id(primary),
             "purge confirmation mismatch",
         )?;
-        let Some(_lock) = self.try_writer()? else {
+        let Some(_lock) = self.writer_with_retry()? else {
             return Err(Error("observer_writer_busy".into()));
         };
         let mut c = self.connect()?;
