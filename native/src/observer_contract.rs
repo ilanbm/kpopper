@@ -15,6 +15,10 @@ pub const REGISTRATION_SECONDS: f64 = 900.0;
 pub const RECOVERY_COOLDOWN: f64 = 1800.0;
 pub const MAX_ATTEMPTS: u32 = 3;
 
+pub(crate) fn bootstrap_notice_fingerprint() -> String {
+    crate::identity::sha256(b"observer-bootstrap-required")
+}
+
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 200

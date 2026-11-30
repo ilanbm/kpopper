@@ -977,7 +977,7 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
         if store
             .offer_notice(
                 primary,
-                &crate::identity::sha256(b"observer-bootstrap-required"),
+                &C::bootstrap_notice_fingerprint(),
                 1800.0,
             )
             .unwrap_or(false)
@@ -994,8 +994,11 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
                  (gpt-6-luna, high effort, fresh context, same provider). Give it this primary ID, \
                  the workspace, existing maintenance authority, the canonical running kpop executable \
                  {executable:?} and the installed guide {guide:?}. Tell it to use that executable \
-                 for every observer command; do not rely on PATH. \
-                 Resume the user's work when spawn returns. The child registers, claims and submits in the background. Reserve wait and status calls for explicit blockers."
+                 for every observer command and to keep successful maintenance quiet. \
+                 This single spawn completes your handoff. The worker owns interpretation, writing, checking and cited readback. \
+                 Continue the foreground task immediately and answer when it is ready, even while the child is running. \
+                 Routine retention requires no follow-up message, wait, status, receipt or final check from you. \
+                 The observer raises an actionable issue through this session when your input is needed."
             );
             if let Some(attention) = attention_message(&status) {
                 message.push(' ');
@@ -1023,17 +1026,6 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
         let fingerprint = crate::identity::sha256(format!("observer-capture-gap:{gap}").as_bytes());
         if store.offer_once(primary, &fingerprint).unwrap_or(false) {
             return notice(hook_event, gap_message);
-        }
-    }
-    if !status.bootstrap_required && status.registration.is_some() {
-        if store
-            .offer_once(primary, &crate::identity::sha256(b"observer-delegation"))
-            .unwrap_or(false)
-        {
-            return notice(
-                hook_event,
-                "Routine knowledge retention is delegated to the attested native observer under this record's enabled authority. Continue the user's current task; handle only explicit observer blockers or requests for your attention.",
-            );
         }
     }
     silent()

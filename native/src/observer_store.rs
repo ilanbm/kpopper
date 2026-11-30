@@ -401,27 +401,34 @@ impl Store {
         sql(tx.commit())?;
         Ok(st)
     }
-    /// An individual event needing attention, or a write in progress, does not
-    /// transfer ownership of the rest of the session back to the primary.
+    /// A healthy inbox retains responsibility after its bootstrap notice, including
+    /// the interval before registration and after the worker finishes a bounded job.
+    /// This does not attest a child or certify an applied write.
     pub fn owns_routine_retention(&self, primary: &str) -> Result<bool> {
         C::check(C::valid_id(primary), "invalid primary id")?;
         let c = self.connect()?;
-        let row: Option<(String, String)> = sql(c.query_row(
+        let row: Option<(String, Option<String>)> = sql(c.query_row(
             "SELECT s.cursor_json, s.registration_json
              FROM sessions AS s CROSS JOIN settings AS cfg
              WHERE cfg.singleton=1 AND cfg.enabled=1 AND length(trim(cfg.authority_ref))>0
-               AND s.primary_id=?1 AND s.registration_until>?2
-               AND s.cursor_json IS NOT NULL AND s.registration_json IS NOT NULL
+               AND s.primary_id=?1 AND s.activation_required=0 AND s.cursor_json IS NOT NULL
+               AND ((s.registration_json IS NOT NULL AND s.registration_until>?2)
+                    OR (s.registration_json IS NULL AND EXISTS (
+                        SELECT 1 FROM notices n WHERE n.primary_id=s.primary_id
+                        AND n.generation=0 AND n.fingerprint=?4)))
                AND s.capture_blocked_cursor_json IS NULL
                AND coalesce(s.blocker,'')<>'observer_attestation_failed'
                AND substr(coalesce(s.blocker,''),1,length(?3))<>?3",
-            params![primary, now(), CAPTURE_BLOCKER_PREFIX],
+            params![primary, now(), CAPTURE_BLOCKER_PREFIX, C::bootstrap_notice_fingerprint()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional())?;
         let Some((cursor, registration)) = row else { return Ok(false) };
         let _: C::Cursor = serde_json::from_str(&cursor)?;
-        let registration: C::Registration = serde_json::from_str(&registration)?;
-        Ok(registration.parent_id == primary)
+        let registration: Option<C::Registration> = registration
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?;
+        Ok(registration.is_none_or(|r| r.parent_id == primary))
     }
     /// Bounded diagnostic handles for primary recovery, without raw source text.
     pub fn attention(&self, primary: &str) -> Result<Vec<V>> {
@@ -938,6 +945,7 @@ impl Store {
             "invalid observer identity",
         )?;
         let deadline = std::time::Instant::now() + Duration::from_secs_f64(wait_seconds);
+        let mut collected_neighbors = false;
         loop {
             if self.idle_claim(primary, observer)? {
                 if !wait_tick(deadline) {
@@ -1009,9 +1017,12 @@ impl Store {
                 continue;
             }
 
-            let events = self
-                .recovery_group(&tx, primary)?
-                .unwrap_or(self.pending_batch(&tx, primary)?);
+            let recovery = self.recovery_group(&tx, primary)?;
+            let recovering = recovery.is_some();
+            let events = match recovery {
+                Some(events) => events,
+                None => self.pending_batch(&tx, primary)?,
+            };
             if events.is_empty() {
                 sql(tx.execute(
                     "UPDATE sessions SET registration_until=?1 WHERE primary_id=?2",
@@ -1022,6 +1033,23 @@ impl Store {
                 if !wait_tick(deadline) {
                     return Ok(None);
                 }
+                continue;
+            }
+            // Several synchronous hooks can arrive in one burst. Keep captures
+            // durable immediately; only the reader waits, with the writer unlocked.
+            let window = deadline
+                .saturating_duration_since(std::time::Instant::now())
+                .min(Duration::from_millis(750));
+            if !collected_neighbors
+                && !recovering
+                && !window.is_zero()
+                && events.len() < C::MAX_BATCH_EVENTS
+                && events.iter().map(|e| e.text.len()).sum::<usize>() < C::MAX_BATCH_BYTES
+            {
+                sql(tx.commit())?;
+                drop(writer);
+                collected_neighbors = true;
+                thread::sleep(window);
                 continue;
             }
             let token = uuid::Uuid::new_v4().to_string().replace('-', "");

@@ -68,6 +68,45 @@ fn enabled_store(s: &Store) {
 }
 
 #[test]
+fn offered_bootstrap_owns_routine_retention_before_registration_and_after_release() {
+    let (_temp, _record, s) = store();
+    enabled_store(&s);
+    let first = batch(vec![event("one", "primary1", "First", 0)], 10);
+    s.capture("primary1", None, &first).unwrap();
+    assert!(!s.owns_routine_retention("primary1").unwrap());
+    let bootstrap = kpop_native::identity::sha256(b"observer-bootstrap-required");
+    s.offer_notice("primary1", &bootstrap, 1800.0).unwrap();
+    assert!(s.owns_routine_retention("primary1").unwrap());
+    assert!(!s.owns_routine_retention("other").unwrap());
+    register(&s, "primary1", "child");
+    s.release("primary1", "child").unwrap();
+    assert!(s.owns_routine_retention("primary1").unwrap());
+    s.disable().unwrap();
+    assert!(!s.owns_routine_retention("primary1").unwrap());
+}
+
+#[test]
+fn waiting_claim_collects_neighboring_hook_captures_under_one_lease() {
+    let (_temp, _record, s) = store();
+    enabled_store(&s);
+    register(&s, "primary1", "child");
+    let first = batch(vec![event("one", "primary1", "First", 0)], 10);
+    s.capture("primary1", None, &first).unwrap();
+    let reader = s.clone();
+    let claim = std::thread::spawn(move || {
+        reader.claim("primary1", "child", 2.0).unwrap().unwrap()
+    });
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let second = batch(vec![event("two", "primary1", "Second", 10)], 20);
+    s.capture("primary1", Some(&first.cursor), &second).unwrap();
+    let claim = claim.join().unwrap();
+    let ids: Vec<_> = claim.events.iter().map(|event| event.id.as_str()).collect();
+    assert_eq!(ids, ["one", "two"]);
+    let renewed = s.claim("primary1", "child", 0.0).unwrap().unwrap();
+    assert_eq!(renewed.token, claim.token);
+}
+
+#[test]
 fn disabled_status_for_unseen_sessions_preserves_database_and_lockfiles() {
     let (_temp, _record, s) = store();
     enabled_store(&s);
