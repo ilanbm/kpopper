@@ -19,21 +19,21 @@ The runtime verifies the native parent, worker, provider, model and effort. It c
 ## Interpret and retain
 
 1. Inspect the batch once. Long tool results contain a 512-byte preview. Search or page relevant omitted text with `"$bin" observer read --claim-file "$claim" --event-id "$event" --find "$literal"` or `--offset BYTE`. A preview cannot rule out a correction. The read retains the source ID, byte range, digest and truncation flag. Keep unrelated content private. Access source events through this reader. Group independent detail reads and `"$bin" pull --json KNOWN_ID` in one tool call. Use `search` when the entry ID is unknown.
-2. Decide which events require writing or attention and which can be closed quietly. Keep corrections to the same fact ordered. For an authorized correction to an **existing scalar**, the following is the complete submission shape. Fill it from the verified evidence and the project's actual privacy policy. For a new entry, a decision history entry, a prior-source dependency or an uncertain/conflicting reading, consult [reporting and recovery](OBSERVER-DETAILS.md) before writing.
+2. Decide which events require writing or attention and which can be closed quietly. Keep corrections to the same fact ordered. For an authorized correction to an **existing scalar**, read the field and preserve its meaning and type. Put the source wording in `selections[].quote` and the field's value in `updates[].value`. The example below records an integer count from a sentence. Use the field, evidence and privacy policy of the actual project. For a new entry, decision history, a prior-source dependency or conflicting readings, consult [reporting and recovery](OBSERVER-DETAILS.md).
 
 ```json
 {
-  "selections": [{"event_id": "EVENT_ID", "quote": "Exact source text"}],
+  "selections": [{"event_id": "EVENT_ID", "quote": "We confirmed a maximum of 12 seats."}],
   "report": {
     "privacy": false,
     "shareability": "project",
     "scope": {"kind": "project"},
-    "updates": [{"kind": "set", "id": "EXISTING_ID", "value": "Confirmed value"}]
+    "updates": [{"kind": "set", "id": "EXISTING_ID", "value": 12}]
   }
 }
 ```
 
-3. Create the JSON beside the returned claim file with mode 0600 and a fresh name such as `report-EVENT_ID-0.json`. In the **same tool call**, run `"$bin" observer submit --compact --claim-file "$claim" --event-ids "$event" --attempt 0 --report "$report"`. The writer derives transcript provenance and the observation date from the event. A missing valid timestamp requires an explicit source date. Preserve the original group and attempt for retries. Both the outcome and receipt state must be `applied`. After that result, verify the precise changed IDs with `"$bin" pull --json EXISTING_ID`. The worker owns this readback.
+3. Create the JSON beside the returned claim file with mode 0600 and a fresh name such as `report-EVENT_ID-0.json`. In the **same tool call**, run `"$bin" observer submit --compact --claim-file "$claim" --event-ids "$event" --attempt 0 --report "$report"`. The writer derives transcript provenance and the observation date from the event. A missing valid timestamp requires an explicit source date. Preserve the original group and attempt for retries. Both the outcome and receipt state must be `applied`. Read back the changed IDs with `"$bin" pull --json EXISTING_ID`. Compare the stored scalar with the intended field value, then verify its cited source. The worker owns this readback.
 4. Close all remaining reviewed quiet IDs together, in claim order, with `"$bin" observer complete --claim-file "$claim" --event-ids ID1 ID2 --outcome quiet --reason "REASON"`. Use `needs_primary` for a decision the worker cannot safely make. A writer refusal, captured draft, ambiguous write or failed readback needs [the recovery procedure](OBSERVER-DETAILS.md). Never mark unresolved or unreviewed events quiet.
 5. In bounded work, release with `"$bin" observer release --primary "$primary" --observer "$CODEX_THREAD_ID"` and finish when the requested job and its verification are complete. Group quiet completion and release in one tool call when applicable. For ongoing work, claim the next batch. A null claim means an empty native wait. Stop at 30 minutes or 36 consecutive empty waits, whichever comes first. Pending events survive exit. A partial claim has a 180-second lease; renew it with the same worker before expiry.
 
