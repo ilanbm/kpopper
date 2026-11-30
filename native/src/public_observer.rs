@@ -995,7 +995,7 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
                  the workspace, existing maintenance authority, the canonical running kpop executable \
                  {executable:?} and the installed guide {guide:?}. Tell it to use that executable \
                  for every observer command; do not rely on PATH. \
-                 Continue the user's work immediately after spawning. The child registers itself."
+                 Resume the user's work when spawn returns. The child registers, claims and submits in the background. Reserve wait and status calls for explicit blockers."
             );
             if let Some(attention) = attention_message(&status) {
                 message.push(' ');
