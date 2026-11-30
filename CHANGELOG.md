@@ -2,17 +2,24 @@
 
 ## Unreleased
 
-### Fixed
-
-- Sessions with a backlog check pending findings in delivery order until the next batch is full. Other sessions can receive or acknowledge notices while the record is being checked.
-- Prompt grounding reuses the record it just checked when deciding whether a recording reminder is due. Both improvements apply automatically.
-
 ### Experimental
 
 - Codex sessions can delegate routine knowledge retention to a native worker while
   the primary continues its task. Opt in for a specific record with
   `kpop observer enable --authority-ref AUTHORIZATION-REFERENCE`. The worker
   submits through the existing writer and keeps unresolved events available for review.
+
+## 0.19.2 — 2026-11-30
+
+### Fixed
+
+- Sessions with a backlog check pending findings in delivery order until the next batch is full. Other sessions can receive or acknowledge notices while the record is being checked.
+- Prompt grounding reuses the record it just checked when deciding whether a recording reminder is due. Both improvements apply automatically.
+
+### Included changes
+
+- Keep session hooks within their delivery deadlines (#330)
+- Use a single CI run for each release candidate (#331)
 
 ## 0.19.1 — 2026-11-29
 
