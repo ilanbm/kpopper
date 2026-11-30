@@ -4,7 +4,7 @@ Codex delegates authorized knowledge maintenance to one native observer per prim
 
 ## Session authority and record preferences
 
-The opening hook pins a transcript boundary and gives the primary the installed worker guide and runtime. When project or user instructions authorize maintenance, the primary starts the worker and supplies the applicable scope. The worker registers with a reference to that authority. In the default mode, event text enters the private inbox only after that registration. A fresh authorized session includes its opening message. A resumed session starts at the boundary established by its hook. Each new primary session needs its own delegation. When a new grant permits only future work, the worker uses `register --authority-ref REFERENCE --from-now` to exclude earlier text.
+The opening hook pins a transcript boundary and gives the primary the installed worker guide and runtime. When project or user instructions authorize maintenance, the primary starts the worker and supplies the applicable scope. The worker registers with a reference to that authority. In the default mode, event text enters the private inbox only after that registration. For standing authority covering the session, the worker whose native task path is verified as `/root/observer` registers with `--include-since-bootstrap` to include the opening user message or start at the latest resume boundary. Registration without this flag starts at the current end of the transcript. Each new primary needs its own delegation. A session that resumes before delegating discards its old boundary.
 
 Run `kpop observer status --primary PRIMARY_SESSION_ID` in the project to inspect the effective state. An existing record with no saved preference reports enabled and `missing` until a worker registers. Status is a read-only operation. To opt a record out, run:
 
@@ -12,7 +12,7 @@ Run `kpop observer status --primary PRIMARY_SESSION_ID` in the project to inspec
 kpop observer disable
 ```
 
-An existing disable is preserved on upgrade. To re-enable for all eligible sessions of one record under existing record-wide maintenance authority, run:
+Existing saved enabled and disabled settings carry forward on upgrade. To re-enable for all eligible sessions of one record under existing record-wide maintenance authority, run:
 
 ```sh
 kpop observer enable --authority-ref AUTHORIZATION-REFERENCE

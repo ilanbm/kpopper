@@ -330,9 +330,13 @@ fn handoff_context(payload: &Value, mode: ReadMode, host: Option<&str>) -> Resul
     else {
         return Ok(String::new());
     };
+    let mut guidance = HANDOFF_GUIDANCE;
     if host == Some("codex") && let Some(cwd) = payload["cwd"].as_str() {
-        if crate::observer_guidance::owns_retention(Path::new(cwd), sid) {
-            return Ok(String::new());
+        use crate::observer_store::RetentionRoute;
+        match crate::observer_guidance::route(Path::new(cwd), sid) {
+            RetentionRoute::Observer => return Ok(String::new()),
+            RetentionRoute::AwaitingDelegation => guidance = "kpopper: Continue the foreground task while the requested observer starts. If no worker can take the task, use the record skill for authorized retention and verify the affected entries. A successful handoff needs no status check or duplicate write.",
+            RetentionRoute::Primary => {}
         }
     }
     let tmp = session_activity::temporary_directory();
@@ -349,7 +353,7 @@ fn handoff_context(payload: &Value, mode: ReadMode, host: Option<&str>) -> Resul
     let fresh = session_activity::prepare_handoff_notice(&tmp, sid, turn, &location.record)
         .unwrap_or(false);
     Ok(if fresh {
-        HANDOFF_GUIDANCE.into()
+        guidance.into()
     } else {
         String::new()
     })

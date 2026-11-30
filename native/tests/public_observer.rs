@@ -20,7 +20,7 @@ impl Fixture {
         Self::setup_mode(registered, true)
     }
     fn setup_mode(registered: bool, capture_at_start: bool) -> Self {
-        let f = Self::unconfigured();
+        let f = Self::with_child_path(None);
         f.run(
             &[
                 "enable",
@@ -39,6 +39,9 @@ impl Fixture {
         f
     }
     fn unconfigured() -> Self {
+        Self::with_child_path(Some("/root/observer"))
+    }
+    fn with_child_path(agent_path: Option<&str>) -> Self {
         let work = tempfile::tempdir().unwrap();
         fs::write(
             work.path().join("GROUNDING.yaml"),
@@ -50,8 +53,12 @@ impl Fixture {
         let transcript = sessions.join("rollout-primary.jsonl");
         let child = sessions.join("rollout-observer.jsonl");
         fs::write(&transcript, format!("{}\n", json!({"type":"session_meta","payload":{"id":"primary","model_provider":"openai","source":"cli"}}))).unwrap();
+        let mut spawn = json!({"parent_thread_id":"primary"});
+        if let Some(path) = agent_path {
+            spawn["agent_path"] = json!(path);
+        }
         fs::write(&child, format!("{}\n{}\n",
-            json!({"type":"session_meta","payload":{"id":"observer","model_provider":"openai","source":{"subagent":{"thread_spawn":{"parent_thread_id":"primary"}}}}}),
+            json!({"type":"session_meta","payload":{"id":"observer","model_provider":"openai","source":{"subagent":{"thread_spawn":spawn}}}}),
             json!({"type":"turn_context","payload":{"model":"gpt-6-luna","effort":"high"}}))).unwrap();
         let f = Self {
             work,
@@ -222,6 +229,11 @@ fn codex_default_hands_off_the_opening_fact_with_session_scoped_authority() {
     let f = Fixture::unconfigured();
     assert!(f.hook().to_string().contains("bootstrap or recover"));
     assert_eq!(f.status()["pending_events"], 0);
+    let fallback = String::from_utf8(f.handoff("awaiting")).unwrap();
+    assert!(
+        fallback.contains("record skill") && fallback.contains("If no worker"),
+        "{fallback}"
+    );
     let args = [
         "register",
         "--primary",
@@ -237,6 +249,7 @@ fn codex_default_hands_off_the_opening_fact_with_session_scoped_authority() {
     authorized.extend([
         "--authority-ref",
         "user instruction to maintain this fixture",
+        "--include-since-bootstrap",
     ]);
     f.run(&authorized, None, true);
     assert!(
@@ -246,8 +259,89 @@ fn codex_default_hands_off_the_opening_fact_with_session_scoped_authority() {
             .iter()
             .any(|event| event["text"] == "First durable fixture fact.")
     );
+    assert!(f.handoff("delegated").is_empty());
     let other = f.run(&["status", "--primary", "other"], None, true);
     assert!(other["value"]["authority_ref"].is_null());
+}
+
+#[test]
+fn an_undecided_session_resumes_from_its_new_boundary_on_either_rollout() {
+    for replacement in [false, true] {
+        let f = Fixture::unconfigured();
+        f.hook();
+        f.append("Before resuming without delegated authority.");
+        let transcript = if replacement {
+            let day = f.child.parent().unwrap().join("2026/11/30");
+            fs::create_dir_all(&day).unwrap();
+            let path = day.join("rollout-resumed-primary.jsonl");
+            fs::copy(&f.transcript, &path).unwrap();
+            path
+        } else {
+            f.transcript.clone()
+        };
+        let resumed = json!({"session_id":"primary","transcript_path":transcript,
+            "hook_event_name":"SessionStart","source":"resume"});
+        assert!(
+            f.run(&["hook"], Some(resumed), true)
+                .to_string()
+                .contains("bootstrap or recover")
+        );
+        writeln!(fs::OpenOptions::new().append(true).open(&transcript).unwrap(), "{}",
+            json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"After the resumed boundary."}]}})).unwrap();
+        f.run(
+            &[
+                "register",
+                "--primary",
+                "primary",
+                "--observer",
+                "observer",
+                "--effort",
+                "high",
+                "--primary-rollout",
+                transcript.to_str().unwrap(),
+                "--authority-ref",
+                "policy for the resumed work",
+                "--include-since-bootstrap",
+            ],
+            None,
+            true,
+        );
+        let claim = f.claim();
+        let events = claim["claim"]["events"].as_array().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["text"], "After the resumed boundary.");
+        assert!(f.status()["capture_gap"].is_null());
+    }
+}
+
+#[test]
+fn another_native_child_cannot_take_the_default_observers_delegation() {
+    let f = Fixture::with_child_path(Some("/root/reviewer"));
+    f.hook();
+    let refused = f.run(
+        &[
+            "register",
+            "--primary",
+            "primary",
+            "--observer",
+            "observer",
+            "--effort",
+            "high",
+            "--authority-ref",
+            "fixture instructions",
+            "--include-since-bootstrap",
+        ],
+        None,
+        false,
+    );
+    assert!(
+        refused
+            .to_string()
+            .contains("verified native observer task")
+    );
+    assert!(f.status()["registration"].is_null());
+    assert!(f.status()["authority_ref"].is_null());
+    assert_eq!(f.status()["pending_events"], 0);
 }
 
 #[test]
@@ -270,6 +364,7 @@ fn default_activation_on_resume_starts_at_the_current_boundary() {
             "observer",
             "--effort",
             "high",
+            "--include-since-bootstrap",
             "--authority-ref",
             "maintenance instructions",
         ],
@@ -309,6 +404,7 @@ fn default_startup_retries_an_unfinished_header_without_losing_the_opening_messa
             "observer",
             "--effort",
             "high",
+            "--include-since-bootstrap",
             "--authority-ref",
             "user maintenance instructions",
         ],
@@ -369,11 +465,12 @@ fn concurrent_default_sessions_open_separate_bootstraps_on_one_record() {
 }
 
 #[test]
-fn a_late_authority_excludes_earlier_text_on_the_same_primary() {
+fn first_default_capture_must_match_the_attested_parent_before_publishing_authority() {
     let f = Fixture::unconfigured();
     f.hook();
-    f.append("Before limited permission.");
-    f.run(
+    let copy = f.transcript.with_file_name("copy-primary.jsonl");
+    fs::copy(&f.transcript, &copy).unwrap();
+    let result = f.run(
         &[
             "register",
             "--primary",
@@ -383,19 +480,50 @@ fn a_late_authority_excludes_earlier_text_on_the_same_primary() {
             "--effort",
             "high",
             "--authority-ref",
-            "user permits future observations",
-            "--from-now",
+            "fixture project instructions",
+            "--primary-rollout",
+            copy.to_str().unwrap(),
         ],
         None,
-        true,
+        false,
     );
+    assert!(
+        result
+            .to_string()
+            .contains("bootstrap and attested parent transcripts differ")
+    );
+    assert!(f.status()["registration"].is_null());
+    assert!(f.status()["authority_ref"].is_null());
+    assert_eq!(f.status()["pending_events"], 0);
+}
+
+#[test]
+fn a_late_authority_excludes_earlier_text_on_the_same_primary() {
+    let f = Fixture::unconfigured();
+    f.hook();
+    f.append("Before limited permission.");
+    let register = [
+        "register",
+        "--primary",
+        "primary",
+        "--observer",
+        "observer",
+        "--effort",
+        "high",
+        "--authority-ref",
+        "user permits future observations",
+    ];
+    f.run(&register, None, true);
     assert!(f.claim()["claim"].is_null());
     f.append("After limited permission.");
     f.hook();
+    let claim = f.claim();
     assert_eq!(
-        f.claim()["claim"]["events"][0]["text"],
+        claim["claim"]["events"][0]["text"],
         "After limited permission."
     );
+    f.run(&register, None, true);
+    assert_eq!(f.claim()["claim"]["token"], claim["claim"]["token"]);
 }
 
 #[test]
@@ -417,6 +545,7 @@ fn explicit_record_enable_does_not_capture_an_earlier_default_session() {
         true,
     );
     assert_eq!(f.status()["pending_events"], 0);
+    assert!(f.status()["capture_gap"].is_null());
     f.register();
     f.append("After the record-wide grant.");
     f.hook();

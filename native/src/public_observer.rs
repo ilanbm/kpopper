@@ -1,7 +1,10 @@
 //! Public runtime adapter for the native Codex observer inbox.
 mod claim_view;
 
-use crate::{Error, Result, observer_contract as C, observer_store::Store};
+use crate::{
+    Error, Result, observer_contract as C,
+    observer_store::{CAPACITY_BLOCKER, FirstCapture, RetentionRoute, Store},
+};
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -58,9 +61,9 @@ pub struct Register {
     /// Existing user or project maintenance authority delegated to this primary session.
     #[arg(long)]
     pub authority_ref: Option<String>,
-    /// Begin at the current rollout boundary when authority is granted mid-session.
+    /// Include the pinned opening or resume interval when existing authority covers it.
     #[arg(long, requires = "authority_ref")]
-    pub from_now: bool,
+    pub include_since_bootstrap: bool,
     #[arg(long)]
     pub primary: String,
     #[arg(long)]
@@ -593,6 +596,8 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
                 &a.effort,
             )?;
             let store = store(options, cwd)?;
+            let named_worker = proof.agent_path.as_deref() == Some("/root/observer");
+            let initial = initial_default_capture(&store, a, &primary_rollout, named_worker)?;
             // Stage an immutable, registration-keyed binding before publishing the
             // registration. A refused registration cannot replace an active binding.
             let binding_path =
@@ -600,7 +605,7 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
             private_json(
                 &binding_path,
                 &serde_json::to_value(LiveAttestation {
-                    primary_rollout: primary_rollout.clone(),
+                    primary_rollout,
                     observer_rollout,
                     metadata_sha256: proof.metadata_sha256,
                     registration_sha256: proof.registration.attestation_sha256.clone(),
@@ -614,37 +619,13 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
                 &a.primary,
                 &binding_path,
             )?;
-            let start_now = a
-                .from_now
-                .then(|| {
-                    crate::observer_capture::cursor_at_activation(&primary_rollout, &a.primary)
-                })
-                .transpose()?;
-            let (status, catch_up) = store.register_with_authority(
+            serde_json::to_value(store.register_with_authority(
                 &a.primary,
                 proof.registration,
                 a.authority_ref.as_deref(),
-                start_now.as_ref(),
-            )?;
-            if let Some(epoch) = catch_up {
-                // The opening turn can finish before another primary hook runs.
-                // Catch up only from the root's pinned default bootstrap boundary.
-                if let Err(error) = capture_delta(
-                    &store,
-                    &a.primary,
-                    &primary_rollout,
-                    status.cursor.as_ref(),
-                    epoch,
-                    &status,
-                ) {
-                    if error.0 != "capture disabled" && error.0 != "capture epoch conflict" {
-                        store.capture_blocker(&a.primary, Some(&error.to_string()))?;
-                    }
-                }
-                serde_json::to_value(store.status(&a.primary)?)?
-            } else {
-                serde_json::to_value(status)?
-            }
+                initial.as_ref(),
+                named_worker,
+            )?)?
         }
         Command::Claim(a) => {
             C::check(
@@ -868,6 +849,16 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
     if !status.enabled {
         return silent();
     }
+    if hook_event == "SessionStart"
+        && !fresh_start
+        && status.authority_ref.is_none()
+        && let Err(error) = store.resume_undecided(primary)
+    {
+        return notice(
+            hook_event,
+            &format!("Native observer resume boundary unavailable: {error}"),
+        );
+    }
     let capture_generation = match store.capture_generation(primary) {
         Ok(generation) => generation,
         Err(error) => {
@@ -1058,7 +1049,7 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
             let mut message = format!(
                 "Codex delegates knowledge maintenance to a native observer by default. \
                  If the current user or project instructions do not authorize maintenance, continue the task without starting a worker. \
-                 When authorized, give the worker the specific existing authority to pass with --authority-ref for this session. \
+                 When authorized, give the worker the specific instruction to pass with --authority-ref and whether it covers this session since bootstrap. \
                  Primary session {primary}: bootstrap or recover one native worker named observer \
                  (gpt-6-luna, high effort, fresh context, same provider). Give it this primary ID, \
                  the workspace, existing maintenance authority, the canonical running kpop executable \
@@ -1100,11 +1091,17 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
     // workers and general agent-list/status tools keep their normal behavior.
     if hook_event == "PostToolUse"
         && is_observer_spawn(payload)
-        && store.owns_routine_retention(primary).unwrap_or(false)
-        && store.offer_once(primary, &crate::identity::sha256(b"observer-spawn-handoff"))
+        && store
+            .retention_route(primary)
+            .is_ok_and(|route| route != RetentionRoute::Primary)
+        && store
+            .offer_once(primary, &crate::identity::sha256(b"observer-spawn-handoff"))
             .unwrap_or(false)
     {
-        return notice(hook_event, "Observer handoff complete. The hooks forward subsequent evidence and tool results automatically. Continue your own work and finish when it is ready. Do not forward source details, ping the observer, list agents for its status, wait for it or verify its write. The observer alone initiates follow-up when your input is needed. Normal quiet processing needs no confirmation from you.");
+        return notice(
+            hook_event,
+            "Observer handoff complete. The worker registers the delegated scope and receives evidence through hooks. Continue your own work and finish when it is ready. Do not forward source details, ping the observer, list agents for its status, wait for it or verify its write. The observer alone initiates follow-up when your input is needed. Normal quiet processing needs no confirmation from you.",
+        );
     }
     silent()
 }
@@ -1136,6 +1133,70 @@ fn inbox_for_primary(
     Store::create(&record, None, cwd).map(Some)
 }
 
+fn initial_default_capture(
+    store: &Store,
+    args: &Register,
+    path: &Path,
+    named_worker: bool,
+) -> Result<Option<FirstCapture>> {
+    let status = store.status(&args.primary)?;
+    C::check(status.enabled, "observer is disabled")?;
+    if status.authority_ref.is_some() {
+        return Ok(None);
+    }
+    C::check(
+        named_worker,
+        "default delegation requires the verified native observer task",
+    )?;
+    C::check(
+        args.authority_ref
+            .as_deref()
+            .is_some_and(|r| !r.trim().is_empty() && r.len() <= 2048),
+        "default observer registration requires the existing session maintenance authority (--authority-ref)",
+    )?;
+    let previous = status
+        .cursor
+        .as_ref()
+        .ok_or_else(|| Error("no default observer bootstrap boundary".into()))?;
+    C::check(
+        Path::new(&previous.source_path) == path,
+        "bootstrap and attested parent transcripts differ",
+    )?;
+    let epoch = store.capture_generation(&args.primary)?;
+    let (batch, limited) = if !args.include_since_bootstrap {
+        (
+            C::CaptureBatch {
+                cursor: crate::observer_capture::cursor_at_activation(path, &args.primary)?,
+                events: Vec::new(),
+            },
+            false,
+        )
+    } else {
+        read_delta(&args.primary, path, Some(previous), &status)?
+    };
+    Ok(Some(FirstCapture {
+        previous: previous.clone(),
+        epoch,
+        batch,
+        limited,
+    }))
+}
+
+fn read_delta(
+    primary: &str,
+    path: &Path,
+    cursor: Option<&C::Cursor>,
+    status: &C::Status,
+) -> Result<(C::CaptureBatch, bool)> {
+    crate::observer_capture::parse_bounded_status(
+        path,
+        primary,
+        cursor,
+        C::MAX_PENDING_EVENTS.saturating_sub(status.pending_events as usize),
+        C::MAX_PENDING_BYTES.saturating_sub(status.pending_bytes as usize),
+    )
+}
+
 fn capture_delta(
     store: &Store,
     primary: &str,
@@ -1144,21 +1205,9 @@ fn capture_delta(
     epoch: u64,
     status: &C::Status,
 ) -> Result<()> {
-    let (batch, limited) = crate::observer_capture::parse_bounded_status(
-        transcript,
-        primary,
-        cursor,
-        C::MAX_PENDING_EVENTS.saturating_sub(status.pending_events as usize),
-        C::MAX_PENDING_BYTES.saturating_sub(status.pending_bytes as usize),
-    )?;
+    let (batch, limited) = read_delta(primary, transcript, cursor, status)?;
     store.capture_epoch(primary, epoch, cursor, &batch, false)?;
-    let _ = store.capture_blocker(primary, None);
-    if limited {
-        let _ = store.capture_blocker(
-            primary,
-            Some("inbox capacity reached; captured prefix retained, drain pending events"),
-        );
-    }
+    let _ = store.capture_blocker(primary, limited.then_some(CAPACITY_BLOCKER));
     Ok(())
 }
 

@@ -127,6 +127,31 @@ impl Drop for FileLock {
     }
 }
 
+// Another first-use opener can see state.lock before the owner marker.
+// Inspect under the existing lock without changing an unrelated directory.
+fn default_root_initializing(root: &Path, expected: &J) -> Result<bool> {
+    #[cfg(any(unix, windows))]
+    {
+        let path = root.join("state.lock");
+        if !fs::symlink_metadata(&path).is_ok_and(|entry| entry.file_type().is_file()) {
+            return Ok(false);
+        }
+        let file = File::open(path)?;
+        FileExt::lock_shared(&file)?;
+        Ok(match read_json(&root.join("record.json"))? {
+            Some(actual) => &actual == expected,
+            None => {
+                fs::read_dir(root)?.all(|entry| entry.is_ok_and(|e| e.file_name() == "state.lock"))
+            }
+        })
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (root, expected);
+        Ok(false)
+    }
+}
+
 impl Layout {
     pub fn create(record: &Path, state_dir: Option<&Path>) -> Result<Self> {
         Self::create_from(record, state_dir, &std::env::current_dir()?)
@@ -150,9 +175,7 @@ impl Layout {
                 // Recheck the marker and directory under the lock below.
                 None => require(
                     fs::read_dir(&root)?.next().is_none()
-                        || (state_dir.is_none()
-                            && fs::symlink_metadata(root.join("state.lock"))
-                                .is_ok_and(|m| m.file_type().is_file())),
+                        || (state_dir.is_none() && default_root_initializing(&root, &expected)?),
                     "existing non-empty state directory is not owned by ingestion",
                 )?,
             }

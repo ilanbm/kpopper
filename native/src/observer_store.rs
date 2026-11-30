@@ -26,6 +26,25 @@ pub struct Store {
     writer_lock: PathBuf,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RetentionRoute {
+    Primary,
+    AwaitingDelegation,
+    Observer,
+}
+
+/// The reader prepares the first batch from the pinned native file before taking
+/// the writer lock. Authorization, registration, events and cursor publish together.
+pub(crate) struct FirstCapture {
+    pub previous: C::Cursor,
+    pub epoch: u64,
+    pub batch: C::CaptureBatch,
+    pub limited: bool,
+}
+
+pub(crate) const CAPACITY_BLOCKER: &str =
+    "inbox capacity reached; captured prefix retained, drain pending events";
+
 struct WriterLock(File);
 impl WriterLock {
     fn try_acquire(path: &Path) -> Result<Option<Self>> {
@@ -387,21 +406,45 @@ impl Store {
                 [],
             ))?;
         } else if was_default {
-            // A new record-wide grant does not backfill undecided sessions.
-            sql(tx.execute(
-                "UPDATE sessions SET activation_required=1,startup_pending=0,
-                    capture_generation=capture_generation+1 WHERE session_authority_ref IS NULL",
-                [],
-            ))?;
-            sql(tx.execute(
-                "DELETE FROM notices WHERE primary_id IN
-                    (SELECT primary_id FROM sessions WHERE session_authority_ref IS NULL)",
-                [],
-            ))?;
+            Self::reset_undecided(&tx, None)?;
         }
         sql(tx.commit())?;
         Ok(())
     }
+    /// Invalidate a default bootstrap before a later grant. Excluded text was
+    /// outside delegated scope, so it is not a gap in a previously active capture.
+    fn reset_undecided(tx: &Transaction<'_>, primary: Option<&str>) -> Result<()> {
+        sql(tx.execute(
+            "DELETE FROM notices WHERE primary_id IN
+            (SELECT primary_id FROM sessions WHERE session_authority_ref IS NULL
+             AND (?1 IS NULL OR primary_id=?1))",
+            [primary],
+        ))?;
+        sql(tx.execute(
+            "UPDATE sessions SET cursor_json=NULL, capture_blocked_cursor_json=NULL,
+            blocker=CASE WHEN substr(blocker,1,length(?2))=?2 THEN NULL ELSE blocker END,
+            activation_required=1, startup_pending=0, capture_generation=capture_generation+1
+            WHERE session_authority_ref IS NULL AND (?1 IS NULL OR primary_id=?1)",
+            params![primary, CAPTURE_BLOCKER_PREFIX],
+        ))?;
+        Ok(())
+    }
+
+    pub(crate) fn resume_undecided(&self, primary: &str) -> Result<()> {
+        let mut c = self.connect()?;
+        let tx = sql(c.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let pending: bool = sql(tx.query_row(
+            "SELECT enabled=1 AND authority_ref IS NULL FROM settings WHERE singleton=1",
+            [],
+            |r| r.get(0),
+        ))?;
+        if pending {
+            Self::reset_undecided(&tx, Some(primary))?;
+        }
+        sql(tx.commit())?;
+        Ok(())
+    }
+
     pub fn disable(&self) -> Result<()> {
         let mut c = self.connect()?;
         let tx = sql(c.transaction_with_behavior(TransactionBehavior::Immediate))?;
@@ -433,10 +476,16 @@ impl Store {
     /// the interval before registration and after the worker finishes a bounded job.
     /// This does not attest a child or certify an applied write.
     pub fn owns_routine_retention(&self, primary: &str) -> Result<bool> {
+        Ok(self.retention_route(primary)? == RetentionRoute::Observer)
+    }
+
+    pub(crate) fn retention_route(&self, primary: &str) -> Result<RetentionRoute> {
         C::check(C::valid_id(primary), "invalid primary id")?;
         let c = self.connect()?;
-        let row: Option<(String, Option<String>)> = sql(c.query_row(
-            "SELECT s.cursor_json, s.registration_json
+        let row: Option<(String, Option<String>, bool)> = sql(c
+            .query_row(
+                "SELECT s.cursor_json, s.registration_json,
+                    length(trim(coalesce(cfg.authority_ref,s.session_authority_ref,'')))>0
              FROM sessions AS s CROSS JOIN settings AS cfg
              WHERE cfg.singleton=1 AND cfg.enabled=1
                AND s.primary_id=?1 AND s.activation_required=0 AND s.cursor_json IS NOT NULL
@@ -447,16 +496,30 @@ impl Store {
                AND s.capture_blocked_cursor_json IS NULL
                AND coalesce(s.blocker,'')<>'observer_attestation_failed'
                AND substr(coalesce(s.blocker,''),1,length(?3))<>?3",
-            params![primary, now(), CAPTURE_BLOCKER_PREFIX, C::bootstrap_notice_fingerprint()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional())?;
-        let Some((cursor, registration)) = row else { return Ok(false) };
+                params![
+                    primary,
+                    now(),
+                    CAPTURE_BLOCKER_PREFIX,
+                    C::bootstrap_notice_fingerprint()
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional())?;
+        let Some((cursor, registration, authorized)) = row else {
+            return Ok(RetentionRoute::Primary);
+        };
         let _: C::Cursor = serde_json::from_str(&cursor)?;
         let registration: Option<C::Registration> = registration
             .as_deref()
             .map(serde_json::from_str)
             .transpose()?;
-        Ok(registration.is_none_or(|r| r.parent_id == primary))
+        Ok(if registration.is_some_and(|r| r.parent_id != primary) {
+            RetentionRoute::Primary
+        } else if authorized {
+            RetentionRoute::Observer
+        } else {
+            RetentionRoute::AwaitingDelegation
+        })
     }
     /// A record-wide writer lock does not by itself invite a message. Inspect
     /// this session's explicit requests before distinguishing an active write
@@ -595,6 +658,16 @@ impl Store {
         let mut c = self.connect()?;
         let tx = sql(c.transaction_with_behavior(TransactionBehavior::Immediate))?;
         self.session(&tx, primary)?;
+        Self::set_capture_blocker(&tx, primary, reason)?;
+        sql(tx.commit())?;
+        Ok(())
+    }
+
+    fn set_capture_blocker(
+        tx: &Transaction<'_>,
+        primary: &str,
+        reason: Option<&str>,
+    ) -> Result<()> {
         if let Some(reason) = reason {
             let (existing,blocked_cursor,cursor):(Option<String>,Option<String>,Option<String>)=sql(tx.query_row(
                 "SELECT blocker,capture_blocked_cursor_json,cursor_json FROM sessions WHERE primary_id=?1",
@@ -644,7 +717,6 @@ impl Store {
                 ],
             ))?;
         }
-        sql(tx.commit())?;
         Ok(())
     }
     pub fn capture_gap(&self, primary: &str) -> Result<Option<V>> {
@@ -923,20 +995,17 @@ impl Store {
         Ok(status)
     }
     pub fn register(&self, primary: &str, registration: C::Registration) -> Result<C::Status> {
-        Ok(self
-            .register_with_authority(primary, registration, None, None)?
-            .0)
+        self.register_with_authority(primary, registration, None, None, false)
     }
 
-    /// A default session delegates only its own existing authority. On first
-    /// delegation the capture epoch fences initial catch-up against reactivation.
     pub(crate) fn register_with_authority(
         &self,
         primary: &str,
         registration: C::Registration,
         authority: Option<&str>,
-        start_now: Option<&C::Cursor>,
-    ) -> Result<(C::Status, Option<u64>)> {
+        first: Option<&FirstCapture>,
+        named_worker: bool,
+    ) -> Result<C::Status> {
         if let Some(reference) = authority {
             C::check(
                 !reference.trim().is_empty() && reference.len() <= 2048,
@@ -966,61 +1035,68 @@ impl Store {
         let mut c = self.connect()?;
         let tx = sql(c.transaction_with_behavior(TransactionBehavior::Immediate))?;
         self.session(&tx, primary)?;
-        let (enabled,old_raw,old_until,generation):(i64,Option<String>,Option<f64>,u64)=sql(tx.query_row("SELECT (SELECT enabled FROM settings WHERE singleton=1),registration_json,registration_until,generation FROM sessions WHERE primary_id=?1",[primary],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get::<_,i64>(3)? as u64))))?;
-        C::check(enabled != 0, "observer is disabled")?;
         let prior = self.status_tx(&tx, primary)?;
+        C::check(prior.enabled, "observer is disabled")?;
+        let default_mode: bool = sql(tx.query_row(
+            "SELECT authority_ref IS NULL FROM settings WHERE singleton=1",
+            [],
+            |r| r.get(0),
+        ))?;
         C::check(
-            start_now.is_none() || prior.authority_ref.is_none(),
-            "--from-now applies to a session's first default delegation",
+            !default_mode || named_worker,
+            "default delegation requires the verified native observer task",
         )?;
-        let catch_up = if prior.authority_ref.is_none() {
-            let reference = authority.ok_or_else(|| Error(
-                "default observer registration requires the existing primary session maintenance authority (--authority-ref)".into()
+        if !prior.bootstrap_required {
+            C::check(
+                prior.registration.as_ref() == Some(&registration),
+                "another observer is registered",
+            )?;
+            // Renew a retried registration without discarding the live claim.
+            sql(tx.execute(
+                "UPDATE sessions SET registration_until=?1 WHERE primary_id=?2",
+                params![now() + C::REGISTRATION_SECONDS, primary],
             ))?;
-            let offered: bool = sql(tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM notices WHERE primary_id=?1 AND generation=0 AND fingerprint=?2)",
-                params![primary, C::bootstrap_notice_fingerprint()], |r| r.get(0),
+            sql(tx.commit())?;
+            return Ok(prior);
+        }
+        if prior.authority_ref.is_none() {
+            let reference = authority.ok_or_else(|| {
+                Error(
+                    "default registration requires session maintenance authority (--authority-ref)"
+                        .into(),
+                )
+            })?;
+            let first =
+                first.ok_or_else(|| Error("missing default observer bootstrap capture".into()))?;
+            let (epoch, offered): (u64, bool) = sql(tx.query_row(
+                "SELECT capture_generation, EXISTS(SELECT 1 FROM notices
+                    WHERE primary_id=?1 AND generation=0 AND fingerprint=?2)
+                 FROM sessions WHERE primary_id=?1",
+                params![primary, C::bootstrap_notice_fingerprint()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
             ))?;
             C::check(
-                prior.cursor.is_some() && offered,
-                "default observer needs its primary's bootstrap boundary",
+                offered && epoch == first.epoch && prior.cursor.as_ref() == Some(&first.previous),
+                "default observer bootstrap boundary changed",
             )?;
-            if let Some(start) = start_now {
-                let boundary = C::CaptureBatch {
-                    cursor: start.clone(),
-                    events: Vec::new(),
-                };
-                self.persist_capture_batch(&tx, primary, prior.cursor.as_ref(), &boundary, false)?;
-            }
             sql(tx.execute(
                 "UPDATE sessions SET session_authority_ref=?1 WHERE primary_id=?2",
                 params![reference, primary],
             ))?;
-            Some(sql(tx.query_row(
-                "SELECT capture_generation FROM sessions WHERE primary_id=?1",
-                [primary],
-                |r| r.get(0),
-            ))?)
+            self.persist_capture_batch(&tx, primary, Some(&first.previous), &first.batch, false)?;
+            Self::set_capture_blocker(&tx, primary, first.limited.then_some(CAPACITY_BLOCKER))?;
         } else {
-            None
-        };
-        let active = old_until.is_some_and(|x| x > now());
-        if active {
-            let old: Option<C::Registration> =
-                old_raw.map(|s| serde_json::from_str(&s)).transpose()?;
             C::check(
-                old.as_ref().is_some_and(|r| {
-                    r.observer_id == registration.observer_id && r == &registration
-                }),
-                "another observer is registered",
+                first.is_none(),
+                "observer activation changed before registration",
             )?;
         }
-        let new_generation = if active { generation } else { generation + 1 };
+        let new_generation = prior.generation + 1;
         let reg = serde_json::to_string(&registration)?;
         sql(tx.execute("UPDATE sessions SET generation=?1,registration_json=?2,registration_until=?3,claim_observer=NULL,claim_generation=NULL,claim_token=NULL,claim_until=NULL,claim_events_json=NULL,blocker=CASE WHEN blocker='observer_attestation_failed' THEN NULL ELSE blocker END WHERE primary_id=?4",params![new_generation as i64,reg,now()+C::REGISTRATION_SECONDS,primary]))?;
         let st = self.status_tx(&tx, primary)?;
         sql(tx.commit())?;
-        Ok((st, catch_up))
+        Ok(st)
     }
     // Idle waits are reads. Refresh the registration at most once per minute;
     // actual claims still acquire the shared writer lock and revalidate everything.
