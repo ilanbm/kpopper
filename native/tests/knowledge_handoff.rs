@@ -361,7 +361,7 @@ fn unavailable_private_state_does_not_block_and_a_later_tool_can_retry() {
 }
 
 #[test]
-fn enabled_codex_observer_owns_retention_and_disable_restores_primary_guidance() {
+fn enabled_without_per_session_observer_evidence_keeps_primary_guidance() {
     let f = Fixture::new();
     let record = f.work.path().join("GROUNDING.yaml");
     let before = fs::read(&record).unwrap();
@@ -374,7 +374,7 @@ fn enabled_codex_observer_owns_retention_and_disable_restores_primary_guidance()
         assert!(out.status.success(), "{} {}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     };
     run(&["observer", "enable", "--authority-ref", "fixture explicit record maintenance delegation"]);
-    assert!(context(f.hook("PostToolUse", json!({}))).is_empty());
+    assert!(context(f.hook("PostToolUse", json!({}))).contains("record skill"));
     // Other hosts have no native observer capture and retain their ordinary obligation.
     assert!(context(f.host_hook("claude", "PostToolUse", json!({"turn_id":"claude-turn"}))).contains("record skill"));
     run(&["observer", "disable"]);

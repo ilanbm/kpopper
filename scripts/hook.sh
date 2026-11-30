@@ -29,7 +29,8 @@ case "$SCRIPT" in
   ingestion_hooks.py) set -- ingestion-hook "$@" ;;
   observer_hook.py)
     KPOPPER_OBSERVER_GUIDE="$HERE/../skills/kpopper/OBSERVER.md"
-    export KPOPPER_OBSERVER_GUIDE
+    KPOPPER_OBSERVER_BIN="$BINARY"
+    export KPOPPER_OBSERVER_GUIDE KPOPPER_OBSERVER_BIN
     set -- observer hook "$@" ;;
   followups_hook.py) set -- _hook followups "$@" ;;
   watch_hook.py) set -- _hook watch "$@" ;;

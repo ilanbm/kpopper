@@ -1385,9 +1385,24 @@ fn main() {
         }
     }
     if let Command::Observer(options) = &args.command {
-        let cwd = args.workspace.clone().unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-        let input = matches!(&options.command, kpop_native::public_observer::Command::Hook(_))
-            .then(stdin_bytes).transpose();
+        let is_hook = matches!(&options.command, kpop_native::public_observer::Command::Hook(_));
+        let input = is_hook.then(stdin_bytes).transpose();
+        let payload = input
+            .as_ref()
+            .ok()
+            .and_then(Option::as_deref)
+            .and_then(|raw| serde_json::from_slice::<Value>(raw).ok());
+        let cwd = args.workspace.clone().or_else(|| {
+            is_hook.then(|| {
+                payload
+                    .as_ref()
+                    .and_then(|value| value.get("cwd"))
+                    .and_then(Value::as_str)
+                    .filter(|path| !path.is_empty())
+                    .map(PathBuf::from)
+            })
+            .flatten()
+        }).unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
         let output = match input {
             Ok(input) => kpop_native::public_observer::dispatch(options, &cwd, input.as_deref()),
             Err(error) => kpop_native::public_observer::Output {

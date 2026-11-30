@@ -763,6 +763,7 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
         .and_then(Value::as_str)
         .filter(|e| !e.is_empty() && e.len() <= 64 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
         .unwrap_or("SessionStart");
+    let active_event = matches!(hook_event, "SessionStart" | "UserPromptSubmit" | "PostToolUse");
     let Ok(Some(store)) = Store::for_workspace_hook(cwd) else {
         return silent();
     };
@@ -775,6 +776,7 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
     let capture_generation = match store.capture_generation(primary) {
         Ok(generation) => generation,
         Err(error) => {
+            if !active_event { return silent(); }
             return notice(
                 hook_event,
                 &format!("Native observer capture epoch is unavailable: {error}"),
@@ -785,6 +787,7 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
         hook_event == "SessionStart" && o.get("source").and_then(Value::as_str) == Some("startup");
     if fresh_start {
         if let Err(error) = store.note_startup(primary) {
+            if !active_event { return silent(); }
             return notice(
                 hook_event,
                 &format!("Native observer startup capture state is unavailable: {error}"),
@@ -793,7 +796,7 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
     }
     let Some(transcript) = o.get("transcript_path").and_then(Value::as_str) else {
         let _ = store.capture_blocker(primary, Some("hook supplied no root transcript path"));
-        if store
+        if active_event && store
             .offer_notice(
                 primary,
                 &crate::identity::sha256(b"observer-transcript-path-missing"),
@@ -811,6 +814,7 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
     let mut cursor = match store.cursor(primary) {
         Ok(cursor) => cursor,
         Err(error) => {
+            if !active_event { return silent(); }
             return notice(
                 hook_event,
                 &format!("Native observer cursor is unavailable: {error}"),
@@ -820,6 +824,7 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
     let reactivation = match store.activation_required(primary) {
         Ok(required) => required,
         Err(error) => {
+            if !active_event { return silent(); }
             return notice(
                 hook_event,
                 &format!("Native observer activation state is unavailable: {error}"),
@@ -849,6 +854,7 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
                     &boundary,
                     true,
                 ) {
+                    if !active_event { return silent(); }
                     return notice(
                         hook_event,
                         &format!("Native observer activation boundary is unavailable: {error}"),
@@ -861,6 +867,7 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
                     return silent();
                 }
                 let _ = store.capture_blocker(primary, Some(&error.to_string()));
+                if !active_event { return silent(); }
                 let fingerprint = crate::identity::sha256(error.to_string().as_bytes());
                 return if store
                     .offer_notice(primary, &fingerprint, C::RECOVERY_COOLDOWN)
@@ -889,6 +896,7 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
                 return silent();
             }
             let _ = store.capture_blocker(primary, Some(&e.to_string()));
+            if !active_event { return silent(); }
             let fp = crate::identity::sha256(e.to_string().as_bytes());
             if store.offer_notice(primary, &fp, 1800.0).unwrap_or(false) {
                 return notice(
@@ -903,6 +911,7 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
         store.capture_epoch(primary, capture_generation, cursor.as_ref(), &batch, false)
     {
         let _ = store.capture_blocker(primary, Some(&error.to_string()));
+        if !active_event { return silent(); }
         let fp = crate::identity::sha256(error.to_string().as_bytes());
         if store.offer_notice(primary, &fp, 1800.0).unwrap_or(false) {
             return notice(
@@ -919,6 +928,9 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
             Some("inbox capacity reached; captured prefix retained, drain pending events"),
         );
     }
+    // Passive lifecycle callbacks advance capture, but cannot consume a notice
+    // or one-time delivery intended for a model turn.
+    if !active_event { return silent(); }
     let Ok(status) = store.status(primary) else {
         return silent();
     };
@@ -938,11 +950,17 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
         {
             let guide = std::env::var("KPOPPER_OBSERVER_GUIDE")
                 .unwrap_or_else(|_| "OBSERVER.md beside the installed kpopper SKILL.md".into());
+            let executable = std::env::current_exe().ok()
+                .and_then(|path| path.canonicalize().ok().or(Some(path)))
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| "the running kpop executable path".into());
             let mut message = format!(
                 "Routine knowledge retention is delegated under this record's enabled authority. \
                  Primary session {primary}: bootstrap or recover one native worker named observer \
                  (gpt-6-luna, high effort, fresh context, same provider). Give it this primary ID, \
-                 the workspace, existing maintenance authority and the installed guide {guide:?}. \
+                 the workspace, existing maintenance authority, the canonical running kpop executable \
+                 {executable:?} and the installed guide {guide:?}. Tell it to use that executable \
+                 for every observer command; do not rely on PATH. \
                  Continue the user's work immediately after spawning. The child registers itself."
             );
             if let Some(attention) = attention_message(&status) {

@@ -17,6 +17,9 @@ impl Fixture {
         Self::setup(false)
     }
     fn setup(registered: bool) -> Self {
+        Self::setup_mode(registered, true)
+    }
+    fn setup_mode(registered: bool, capture_at_start: bool) -> Self {
         let work = tempfile::tempdir().unwrap();
         fs::write(
             work.path().join("GROUNDING.yaml"),
@@ -49,7 +52,9 @@ impl Fixture {
         if registered {
             f.register();
         }
-        f.hook();
+        if capture_at_start {
+            f.hook();
+        }
         f
     }
     fn append(&self, text: &str) {
@@ -271,6 +276,57 @@ fn live_attestation_failure_revokes_registration_and_offers_recovery() {
     let text = f.hook().to_string();
     assert!(text.contains("attestation failed"), "{text}");
     assert!(!text.contains("delegated to the attested native observer"));
+}
+
+#[test]
+fn passive_lifecycle_capture_does_not_consume_bootstrap_notice() {
+    let f = Fixture::setup_mode(false, false);
+    f.append("passive lifecycle capture fixture event");
+    let payload = |event| json!({"session_id":"primary", "transcript_path":f.transcript,
+        "cwd":f.work.path(), "hook_event_name":event});
+    let passive = f.run(&["hook"], Some(payload("PostCompact")), true);
+    assert!(passive.is_null());
+    let active = f.run(&["hook"], Some(payload("UserPromptSubmit")), true);
+    assert!(active.to_string().contains("bootstrap or recover"), "{active}");
+    assert!(active.to_string().contains("canonical running kpop executable"), "{active}");
+    assert!(active.to_string().contains(env!("CARGO_BIN_EXE_kpop")), "{active}");
+}
+
+#[test]
+fn active_attested_capture_is_the_only_state_that_suppresses_primary_handoff() {
+    let f = Fixture::setup(true);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kpop"))
+        .args(["session-context", "--host", "codex", "--event", "PostToolUse"])
+        .current_dir(f.work.path())
+        .env("XDG_STATE_HOME", f.work.path().join("state"))
+        .env("TMPDIR", f.work.path())
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().unwrap();
+    child.stdin.take().unwrap().write_all(json!({"cwd":f.work.path(),
+        "session_id":"primary", "turn_id":"turn-after-capture"}).to_string().as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn hook_uses_payload_workspace_when_process_starts_elsewhere() {
+    let f = Fixture::new();
+    f.append("capture via payload workspace");
+    let other = tempfile::tempdir().unwrap();
+    let payload = json!({"session_id":"primary", "transcript_path":f.transcript,
+        "cwd":f.work.path(), "hook_event_name":"PostToolUse"});
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kpop"))
+        .args(["observer", "hook"])
+        .current_dir(other.path())
+        .env("XDG_STATE_HOME", f.work.path().join("state"))
+        .env("TMPDIR", f.work.path())
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().unwrap();
+    child.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(f.status()["pending_events"], 2);
 }
 
 #[test]

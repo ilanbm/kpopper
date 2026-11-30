@@ -401,6 +401,16 @@ impl Store {
         sql(tx.commit())?;
         Ok(st)
     }
+    /// Health snapshot for primary handoff decisions. Unlike public status, this
+    /// does not replace a healthy state with the transient writer-lock overlay.
+    pub fn status_for_handoff(&self, primary: &str) -> Result<C::Status> {
+        C::check(C::valid_id(primary), "invalid primary id")?;
+        let mut c = self.connect()?;
+        let tx = sql(c.transaction())?;
+        let st = self.status_tx(&tx, primary)?;
+        sql(tx.commit())?;
+        Ok(st)
+    }
     /// Bounded diagnostic handles for primary recovery, without raw source text.
     pub fn attention(&self, primary: &str) -> Result<Vec<V>> {
         C::check(C::valid_id(primary), "invalid primary id")?;
