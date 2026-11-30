@@ -65,8 +65,8 @@ pub(super) fn read(
         page["match_offset"] = json!(matched);
         page["next_match_offset"] =
             json!(matched + literal.chars().next().expect("nonempty literal").len_utf8());
-        // Include the left side of a record such as its status, while keeping the entire match.
-        let before = 256.min(limit - literal.len());
+        // Keep context on both sides even when the caller requests a short window.
+        let before = 256.min((limit - literal.len()) / 3);
         text.ceil_char_boundary(matched.saturating_sub(before).max(offset))
     } else {
         offset

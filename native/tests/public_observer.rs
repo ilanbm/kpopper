@@ -263,6 +263,27 @@ fn compact_claim_keeps_deep_tool_evidence_readable_with_its_original_provenance(
     let end = read["end_offset"].as_u64().unwrap() as usize;
     assert_eq!(read["text"], &text[start..end]);
     assert!(read["text"].as_str().unwrap().contains(decision));
+    let short_match = f.run(
+        &[
+            "read",
+            "--claim-file",
+            claim_file,
+            "--event-id",
+            id,
+            "--find",
+            "החלטה",
+            "--limit",
+            "128",
+        ],
+        None,
+        true,
+    );
+    assert!(
+        short_match["value"]["text"]
+            .as_str()
+            .unwrap()
+            .contains(decision)
+    );
     for key in [
         "source_identity",
         "start_byte",
