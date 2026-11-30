@@ -45,7 +45,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/observer_hook.sh\"",
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
             "timeout": 10,
             "additionalContextLimit": 1800
           }
@@ -58,7 +58,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/observer_hook.sh\"",
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
             "timeout": 5
           }
         ]
@@ -126,7 +126,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/observer_hook.sh\"",
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
             "timeout": 10,
             "additionalContextLimit": 1800
           }
@@ -185,7 +185,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/observer_hook.sh\"",
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
             "timeout": 10,
             "additionalContextLimit": 1800
           }
@@ -206,7 +206,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/observer_hook.sh\"",
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
             "timeout": 10,
             "additionalContextLimit": 1800
           }
@@ -227,7 +227,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/observer_hook.sh\"",
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
             "timeout": 10,
             "additionalContextLimit": 1800
           }
@@ -257,7 +257,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/observer_hook.sh\"",
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
             "timeout": 10,
             "additionalContextLimit": 1800
           }
@@ -280,7 +280,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/observer_hook.sh\"",
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
             "timeout": 10,
             "additionalContextLimit": 1800
           }

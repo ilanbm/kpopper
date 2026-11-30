@@ -224,6 +224,21 @@ class ShellDispatch(unittest.TestCase):
 
 
 class Manifests(unittest.TestCase):
+    def test_codex_observer_commands_use_the_named_dispatcher_route(self):
+        # Git for Windows must receive a complete bash -c command even when
+        # PLUGIN_ROOT expands to a path with spaces.
+        for rel in ('adapters/codex/plugin-hooks.json', 'adapters/codex/hooks.json'):
+            hooks = json.loads((ROOT / rel).read_text())['hooks']
+            for event, groups in hooks.items():
+                for group in groups:
+                    for handler in group['hooks']:
+                        command = handler['command']
+                        if 'observer_hook' in command:
+                            with self.subTest(manifest=rel, event=event):
+                                program, *args = command_tokens(command)
+                                self.assertEqual((Path(program).name, args),
+                                                 ('hook.sh', ['observer_hook.py']))
+
     def test_handoff_context_reset_is_registered_without_a_stop_continuation(self):
         for rel in ('hooks/hooks.json', 'adapters/codex/plugin-hooks.json', 'adapters/codex/hooks.json'):
             value = json.loads((ROOT / rel).read_text())
@@ -257,7 +272,7 @@ class Manifests(unittest.TestCase):
                     handlers = [hook for group in value['hooks'].get('Stop', []) for hook in group['hooks']]
                     self.assertEqual(len(handlers), 2)
                     continuation = [h for h in handlers if 'continuation_hook.py' in h['command']]
-                    observer = [h for h in handlers if 'observer_hook.sh' in h['command']]
+                    observer = [h for h in handlers if 'observer_hook.py' in command_tokens(h['command'])[1:]]
                     self.assertEqual(len(continuation), 1)
                     self.assertEqual(len(observer), 1)
                     for handler in handlers:

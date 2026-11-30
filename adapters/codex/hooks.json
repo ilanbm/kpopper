@@ -36,7 +36,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"../../scripts/observer_hook.sh\"",
+            "command": "\"../../scripts/hook.sh\" observer_hook.py",
             "timeout": 10,
             "additionalContextLimit": 1800
           }
@@ -49,7 +49,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"../../scripts/observer_hook.sh\"",
+            "command": "\"../../scripts/hook.sh\" observer_hook.py",
             "timeout": 5
           }
         ]
@@ -98,7 +98,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"../../scripts/observer_hook.sh\"",
+            "command": "\"../../scripts/hook.sh\" observer_hook.py",
             "timeout": 10,
             "additionalContextLimit": 1800
           }
@@ -147,7 +147,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"../../scripts/observer_hook.sh\"",
+            "command": "\"../../scripts/hook.sh\" observer_hook.py",
             "timeout": 10,
             "additionalContextLimit": 1800
           }
@@ -168,7 +168,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"../../scripts/observer_hook.sh\"",
+            "command": "\"../../scripts/hook.sh\" observer_hook.py",
             "timeout": 10,
             "additionalContextLimit": 1800
           }
@@ -189,7 +189,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"../../scripts/observer_hook.sh\"",
+            "command": "\"../../scripts/hook.sh\" observer_hook.py",
             "timeout": 10,
             "additionalContextLimit": 1800
           }
@@ -219,7 +219,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"../../scripts/observer_hook.sh\"",
+            "command": "\"../../scripts/hook.sh\" observer_hook.py",
             "timeout": 10,
             "additionalContextLimit": 1800
           }
@@ -242,7 +242,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"../../scripts/observer_hook.sh\"",
+            "command": "\"../../scripts/hook.sh\" observer_hook.py",
             "timeout": 10,
             "additionalContextLimit": 1800
           }
