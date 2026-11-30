@@ -12,6 +12,7 @@ pub struct Attestation {
     pub registration: C::Registration,
     pub parent_provider: String,
     pub child_provider: String,
+    pub agent_path: Option<String>,
     /// Immutable parent/child session metadata, excluding appended turn contexts.
     pub metadata_sha256: String,
 }
@@ -312,7 +313,15 @@ fn inspect_pinned(
     // Bind the exact metadata/turn snapshots we inspected, never a later reread.
     let attestation_sha256 =
         crate::identity::sha256(&serde_json::to_vec(&(&parent, &child, &turns))?);
+    let spawn_path = child.pointer("/source/subagent/thread_spawn/agent_path")
+        .and_then(Value::as_str);
+    let session_path = child.get("agent_path").and_then(Value::as_str);
+    let agent_path = match (spawn_path, session_path) {
+        (Some(a), Some(b)) if a != b => None,
+        (a, b) => a.or(b).map(str::to_owned),
+    };
     Ok(Attestation {
+        agent_path,
         registration: C::Registration {
             observer_id: observer_id.into(),
             parent_id: primary_id.into(),

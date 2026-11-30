@@ -52,6 +52,18 @@
         ]
       }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "^(collaborationsend_message|send_message|collaboration[.]send_message)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$PLUGIN_ROOT/scripts/observer_hook.sh\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "hooks": [

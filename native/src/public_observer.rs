@@ -371,7 +371,7 @@ fn inspect_live_attestation(
     primary: &str,
     observer: &str,
     registration: &C::Registration,
-) -> Result<()> {
+) -> Result<crate::observer_attestation::Attestation> {
     let binding: LiveAttestation = serde_json::from_value(private_read(
         store,
         cwd,
@@ -395,7 +395,7 @@ fn inspect_live_attestation(
             && current.registration.effort == registration.effort,
         "observer native metadata changed after registration",
     )?;
-    Ok(())
+    Ok(current)
 }
 
 fn validate_submission(
@@ -798,6 +798,20 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
         .filter(|e| !e.is_empty() && e.len() <= 64 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
         .unwrap_or("SessionStart");
     let active_event = matches!(hook_event, "SessionStart" | "UserPromptSubmit" | "PostToolUse");
+    if hook_event == "PreToolUse" {
+        return if healthy_observer_message(payload, cwd, primary).unwrap_or(false) {
+            Output {
+                stdout: format!("{}\n", json!({"hookSpecificOutput":{
+                    "hookEventName":"PreToolUse", "permissionDecision":"deny",
+                    "permissionDecisionReason":"The active observer receives the user conversation and tool evidence automatically. Continue the foreground task. The observer will request your input if needed."
+                }})),
+                stderr: String::new(),
+                code: 0,
+            }
+        } else {
+            silent()
+        };
+    }
     let Ok(Some(store)) = Store::for_workspace_hook(cwd) else {
         return silent();
     };
@@ -1041,7 +1055,10 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
 }
 
 fn is_observer_spawn(payload: &Value) -> bool {
-    if !matches!(payload["tool_name"].as_str(), Some("spawn_agent" | "Agent" | "collaboration.spawn_agent"))
+    if !matches!(
+        payload["tool_name"].as_str(),
+        Some("spawn_agent" | "Agent" | "collaboration.spawn_agent" | "collaborationspawn_agent")
+    )
         || payload["tool_input"]["task_name"] != "observer"
         || payload["tool_input"]["model"] != "gpt-6-luna"
     {
@@ -1061,6 +1078,36 @@ fn is_observer_spawn(payload: &Value) -> bool {
         output
     };
     result.get("task_name").and_then(Value::as_str) == Some("/root/observer")
+}
+
+/// Only a direct parent message to its currently attested, healthy worker is
+/// redundant. Unfiltered lists, peer agents, replies to blockers, child-origin
+/// calls and ambiguous or expired bindings retain the host's normal behavior.
+fn healthy_observer_message(payload: &Value, cwd: &Path, primary: &str) -> Result<bool> {
+    if !matches!(
+        payload["tool_name"].as_str(),
+        Some("send_message" | "collaboration.send_message" | "collaborationsend_message")
+    ) {
+        return Ok(false);
+    }
+    let Some(target) = payload["tool_input"]["target"].as_str() else { return Ok(false) };
+    let Some(store) = Store::for_workspace_hook(cwd)? else { return Ok(false) };
+    let status = store.status(primary)?;
+    if !status.enabled || status.state != "active" || status.bootstrap_required {
+        return Ok(false);
+    }
+    let Some(registration) = status.registration else { return Ok(false) };
+    let by_name = matches!(target, "observer" | "/root/observer");
+    if !by_name && target != registration.observer_id {
+        return Ok(false);
+    }
+    if registration.parent_id != primary || !store.owns_routine_retention(primary)?
+        || store.capture_gap(primary)?.is_some()
+    {
+        return Ok(false);
+    }
+    let proof = inspect_live_attestation(&store, cwd, primary, &registration.observer_id, &registration)?;
+    Ok(!by_name || proof.agent_path.as_deref() == Some("/root/observer"))
 }
 fn child_source_error(error: &Error) -> bool {
     error.0 == "observer capture: transcript belongs to a subagent source"

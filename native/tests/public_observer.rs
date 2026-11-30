@@ -506,9 +506,46 @@ fn post_spawn_handoff_only_marks_the_successful_native_observer_handle_once() {
     assert!(after("spawn_agent","other",handle.clone()).is_null());
     assert!(after("spawn_agent","observer",json!({"error":"unavailable"})).is_null());
     assert!(after("spawn_agent","observer",json!({"task_name":"/root/other"})).is_null());
-    let actual = after("spawn_agent","observer",Value::String(handle.to_string()));
+    let actual = after("collaborationspawn_agent","observer",Value::String(handle.to_string()));
     assert!(actual.to_string().contains("Observer handoff complete"), "{actual}");
     assert!(after("spawn_agent","observer",handle).is_null());
+}
+
+#[test]
+fn direct_messages_are_scoped_to_the_healthy_observer_and_allow_replies_to_its_blocker() {
+    let f = Fixture::setup_mode(false, false);
+    let mut child: Vec<Value> = fs::read_to_string(&f.child).unwrap().lines()
+        .map(|line| serde_json::from_str(line).unwrap()).collect();
+    child[0]["payload"]["source"]["subagent"]["thread_spawn"]["agent_path"] = json!("/root/observer");
+    let lines: Vec<_> = child.iter().map(Value::to_string).collect();
+    fs::write(&f.child, format!("{}\n", lines.join("\n"))).unwrap();
+    f.hook();
+    let before = |tool: &str, target: &str, child: bool| {
+        let mut event = json!({"cwd": f.work.path(), "session_id":"primary",
+            "hook_event_name":"PreToolUse","tool_name":tool,"tool_input":{"target":target}});
+        if child { event["agent_id"]=json!("observer"); }
+        f.run(&["hook"], Some(event), true)
+    };
+    let send = "collaborationsend_message";
+    assert!(before(send,"observer",false).is_null());
+    f.register();
+    assert_eq!(before(send,"observer",false)["hookSpecificOutput"]["permissionDecision"],"deny");
+    assert_eq!(before(send,"/root/observer",false)["hookSpecificOutput"]["permissionDecision"],"deny");
+    assert!(before(send,"reviewer",false).is_null());
+    assert!(before(send,"/root",true).is_null());
+    assert!(before("collaborationlist_agents","observer",false).is_null());
+    f.complete(&f.claim(), "needs_primary");
+    assert!(before(send,"observer",false).is_null());
+    f.run(&["disable"],None,true);
+    assert!(before(send,"observer",false).is_null());
+}
+
+#[test]
+fn unverified_symbolic_worker_name_is_allowed() {
+    let f = Fixture::setup(true);
+    let event = json!({"cwd":f.work.path(),"session_id":"primary","hook_event_name":"PreToolUse",
+        "tool_name":"send_message","tool_input":{"target":"observer"}});
+    assert!(f.run(&["hook"],Some(event),true).is_null());
 }
 
 #[test]
