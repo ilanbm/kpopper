@@ -493,6 +493,25 @@ fn bootstrap_hands_off_verification_without_a_routine_success_notice() {
 }
 
 #[test]
+fn post_spawn_handoff_only_marks_the_successful_native_observer_handle_once() {
+    let f = Fixture::setup_mode(false, false);
+    f.hook();
+    let after = |name: &str, target: &str, result: Value| {
+        f.run(&["hook"], Some(json!({"cwd":f.work.path(),"transcript_path":f.transcript,
+            "session_id":"primary","hook_event_name":"PostToolUse","tool_name":name,
+            "tool_input":{"task_name":target,"model":"gpt-6-luna"},"tool_response":result})), true)
+    };
+    let handle = json!({"task_name":"/root/observer"});
+    assert!(after("list_agents","observer",handle.clone()).is_null());
+    assert!(after("spawn_agent","other",handle.clone()).is_null());
+    assert!(after("spawn_agent","observer",json!({"error":"unavailable"})).is_null());
+    assert!(after("spawn_agent","observer",json!({"task_name":"/root/other"})).is_null());
+    let actual = after("spawn_agent","observer",Value::String(handle.to_string()));
+    assert!(actual.to_string().contains("Observer handoff complete"), "{actual}");
+    assert!(after("spawn_agent","observer",handle).is_null());
+}
+
+#[test]
 fn an_event_handed_back_to_the_primary_does_not_end_routine_delegation() {
     let f = Fixture::setup(true);
     assert!(f.handoff("turn-after-capture").is_empty());

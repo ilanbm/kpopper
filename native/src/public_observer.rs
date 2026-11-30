@@ -995,10 +995,9 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
                  the workspace, existing maintenance authority, the canonical running kpop executable \
                  {executable:?} and the installed guide {guide:?}. Tell it to use that executable \
                  for every observer command and to keep successful maintenance quiet. \
-                 This single spawn completes your handoff. The worker owns interpretation, writing, checking and cited readback. \
-                 Continue the foreground task immediately and answer when it is ready, even while the child is running. \
-                 Routine retention requires no follow-up message, wait, status, receipt or final check from you. \
-                 The observer raises an actionable issue through this session when your input is needed."
+                 This single spawn completes your handoff. Hooks automatically deliver this turn and later tool output. \
+                 The worker owns writing and cited verification. Answer the foreground task as soon as it is ready. \
+                 Leave all subsequent contact to the worker unless the user requests observer status or an actionable issue reaches you."
             );
             if let Some(attention) = attention_message(&status) {
                 message.push(' ');
@@ -1028,7 +1027,40 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
             return notice(hook_event, gap_message);
         }
     }
+    // Attach the routing contract to the actual observer handle, once. Other
+    // workers and general agent-list/status tools keep their normal behavior.
+    if hook_event == "PostToolUse"
+        && is_observer_spawn(payload)
+        && store.owns_routine_retention(primary).unwrap_or(false)
+        && store.offer_once(primary, &crate::identity::sha256(b"observer-spawn-handoff"))
+            .unwrap_or(false)
+    {
+        return notice(hook_event, "Observer handoff complete. The hooks forward subsequent evidence and tool results automatically. Continue your own work and finish when it is ready. Do not forward source details, ping the observer, list agents for its status, wait for it or verify its write. The observer alone initiates follow-up when your input is needed. Normal quiet processing needs no confirmation from you.");
+    }
     silent()
+}
+
+fn is_observer_spawn(payload: &Value) -> bool {
+    if !matches!(payload["tool_name"].as_str(), Some("spawn_agent" | "Agent" | "collaboration.spawn_agent"))
+        || payload["tool_input"]["task_name"] != "observer"
+        || payload["tool_input"]["model"] != "gpt-6-luna"
+    {
+        return false;
+    }
+    let response = &payload["tool_response"];
+    if response.get("success") == Some(&Value::Bool(false)) {
+        return false;
+    }
+    let output = response.get("output").unwrap_or(response);
+    let parsed;
+    let result = if let Some(text) = output.as_str() {
+        let Ok(value) = serde_json::from_str::<Value>(text) else { return false };
+        parsed = value;
+        &parsed
+    } else {
+        output
+    };
+    result.get("task_name").and_then(Value::as_str) == Some("/root/observer")
 }
 fn child_source_error(error: &Error) -> bool {
     error.0 == "observer capture: transcript belongs to a subagent source"
