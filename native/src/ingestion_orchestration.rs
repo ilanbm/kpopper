@@ -531,22 +531,34 @@ pub fn status(
     )))
 }
 
+pub(crate) fn handled_signals(layout: &S::Layout) -> Result<J> {
+    validated_handled(
+        S::read_json(&layout.root.join("handled.json"))?.unwrap_or_else(|| json!({"signals":{}})),
+    )
+}
+
 pub fn pending(
     record: Option<&Path>,
     state_dir: Option<&Path>,
     cwd: &Path,
     include_handled: bool,
 ) -> Result<Vec<J>> {
+    let (path, signals) = pending_candidates(record, state_dir, cwd, include_handled)?;
+    Ok(revalidate_signals(&path, signals, usize::MAX))
+}
+
+pub(crate) fn pending_candidates(
+    record: Option<&Path>,
+    state_dir: Option<&Path>,
+    cwd: &Path,
+    include_handled: bool,
+) -> Result<(PathBuf, Vec<J>)> {
     let (record, _, _) = selected_record(record, cwd)?;
     let Some(layout) = S::Layout::existing_from(&record, state_dir, cwd)? else {
-        return Ok(vec![]);
+        return Ok((record, vec![]));
     };
-    let handled = validated_handled(
-        S::read_json(&layout.root.join("handled.json"))?
-            .unwrap_or_else(|| json!({"signals":{}})),
-    )?;
+    let handled = handled_signals(&layout)?;
     let mut signals = Vec::new();
-    let raw = std::fs::read(&record);
     for entry in std::fs::read_dir(layout.root.join("signals"))? {
         let path = entry?.path();
         if let Some(mut signal) = S::read_json(&path)? {
@@ -557,82 +569,106 @@ pub fn pending(
                 }
                 signal["handled_at"] = when.clone();
             }
-            let names = signal
-                .get("newly_fired_judgments")
-                .and_then(J::as_array)
-                .filter(|names| !names.is_empty())
-                .or_else(|| signal.get("actionable_judgments").and_then(J::as_array));
-            if let (Some(names), Ok(raw)) = (names, raw.as_ref()) {
-                let ids = names
-                    .iter()
-                    .filter_map(J::as_str)
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>();
-                if !ids.is_empty() {
-                    let seeds = signal
-                        .get("target")
-                        .and_then(J::as_str)
-                        .map(|target| vec![target.to_owned()])
-                        .unwrap_or_default();
-                    if let Ok(graph) = crate::public_update::current_graph(raw, &seeds) {
-                        let contradiction = signal["category"] == "contradiction";
-                        let live = ids
-                            .iter()
-                            .filter(|name| {
-                                let judgment = &graph["judgments"][name.as_str()];
-                                if contradiction {
-                                    judgment["evaluation"] == true
-                                } else {
-                                    matches!(
-                                        judgment["tag"].as_str(),
-                                        Some(
-                                            "MOVED"
-                                                | "UNCHECKED"
-                                                | "BROKEN"
-                                                | "BLOCKED"
-                                                | "UNKNOWN"
-                                        )
-                                    )
-                                }
-                            })
-                            .cloned()
-                            .collect::<Vec<_>>();
-                        if live.is_empty() {
-                            continue;
-                        }
-                        signal["affected_judgments"] = json!(live);
-                        if contradiction {
-                            signal["newly_fired_judgments"] = json!(live);
-                            signal["reason"] = json!(
-                                live.iter()
-                                    .filter_map(|name| graph["judgments"][name]["reason"].as_str())
-                                    .collect::<Vec<_>>()
-                                    .join("; ")
-                            );
-                        } else {
-                            signal["actionable_judgments"] = json!(live);
-                            let reason = live
-                                .iter()
-                                .filter_map(|name| {
-                                    graph["judgments"][name]["reason"]
-                                        .as_str()
-                                        .map(|reason| format!("{name} requires review: {reason}"))
-                                })
-                                .collect::<Vec<_>>()
-                                .join("; ");
-                            signal["reason"] = json!(reason);
-                            signal["question"] = signal["reason"].clone();
-                        }
-                    }
-                }
-            }
             signals.push(signal);
         }
     }
     signals.sort_by(|a, b| {
         (a["event_id"].as_str(), a["id"].as_str()).cmp(&(b["event_id"].as_str(), b["id"].as_str()))
     });
-    Ok(signals)
+    Ok((record, signals))
+}
+
+/// The full reader returns every live notice. Hooks only need one visible batch
+/// and one more live notice to report that more remain.
+pub(crate) fn revalidate_signals(
+    record: &Path,
+    signals: impl IntoIterator<Item = J>,
+    limit: usize,
+) -> Vec<J> {
+    let source = std::cell::OnceCell::new();
+    let assessment = std::cell::OnceCell::new();
+    signals
+        .into_iter()
+        .filter_map(|mut signal| {
+            let names = signal
+                .get("newly_fired_judgments")
+                .and_then(J::as_array)
+                .filter(|names| !names.is_empty())
+                .or_else(|| signal.get("actionable_judgments").and_then(J::as_array));
+            let Some(names) = names else {
+                return Some(signal);
+            };
+            let ids: Vec<String> = names
+                .iter()
+                .filter_map(J::as_str)
+                .map(str::to_owned)
+                .collect();
+            if ids.is_empty() {
+                return Some(signal);
+            }
+            // An unavailable live assessment cannot clear a historical warning.
+            let Ok(source) =
+                source.get_or_init(|| crate::public_update::SignalSource::read(record))
+            else {
+                return Some(signal);
+            };
+            let Ok(assessment) = assessment.get_or_init(|| source.assess()) else {
+                return Some(signal);
+            };
+            let seeds: Vec<String> = signal["target"]
+                .as_str()
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            let Ok(judgments) = assessment.judgments(&seeds, &ids) else {
+                return Some(signal);
+            };
+            let contradiction = signal["category"] == "contradiction";
+            let live = ids
+                .iter()
+                .filter(|name| {
+                    let judgment = &judgments[name.as_str()];
+                    if contradiction {
+                        judgment["evaluation"] == true
+                    } else {
+                        matches!(
+                            judgment["tag"].as_str(),
+                            Some("MOVED" | "UNCHECKED" | "BROKEN" | "BLOCKED" | "UNKNOWN")
+                        )
+                    }
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            if live.is_empty() {
+                return None;
+            }
+            signal["affected_judgments"] = json!(live);
+            if contradiction {
+                signal["newly_fired_judgments"] = json!(live);
+                signal["reason"] = json!(
+                    live.iter()
+                        .filter_map(|name| judgments[name]["reason"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                );
+            } else {
+                signal["actionable_judgments"] = json!(live);
+                let reason = live
+                    .iter()
+                    .filter_map(|name| {
+                        judgments[name]["reason"]
+                            .as_str()
+                            .map(|reason| format!("{name} requires review: {reason}"))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                signal["reason"] = json!(reason);
+                signal["question"] = signal["reason"].clone();
+            }
+            Some(signal)
+        })
+        .take(limit)
+        .collect()
 }
 
 pub fn acknowledge(
@@ -809,6 +845,34 @@ mod tests {
     fn malformed_handled_state_is_rejected_without_indexing() {
         assert!(validated_handled(json!({"signals": 5})).is_err());
         assert!(validated_handled(json!(5)).is_err());
+    }
+
+    #[test]
+    fn a_live_batch_skips_repaired_judgments_without_assessing_its_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join("GROUNDING.yaml");
+        std::fs::write(&record, "known:\n  p.value: {v: 1}\njudgments:\n  d.ok: {rests_on: [p.value], seen: {p.value: 1}, verdict: ok, wrong_if: 'p.value > 2'}\n").unwrap();
+        let repaired = json!({"id":"old","category":"contradiction","target":"p.value",
+                              "newly_fired_judgments":["d.ok"]});
+        let live = json!({"id":"waiting","category":"question"});
+        let signals = [repaired, live.clone()]
+            .into_iter()
+            .chain(std::iter::once_with(|| {
+                panic!("the hook already has its requested number of live notices")
+            }));
+        assert_eq!(revalidate_signals(&record, signals, 1), [live]);
+    }
+
+    #[test]
+    fn an_unreadable_unrelated_verdict_keeps_a_historical_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join("GROUNDING.yaml");
+        // A YAML date is a valid physical scalar. The full graph cannot export
+        // it as a JSON verdict, so it cannot establish that a warning was fixed.
+        std::fs::write(&record, "schema: {deps: rests_on, snapshot: seen, predicate: wrong_if}\nknown: {p.good: {v: 2}}\njudgments:\n  d.live: {rests_on: [p.good], seen: {p.good: 2}, verdict: ok, wrong_if: 'p.good < 0'}\n  d.other: {rests_on: [p.good], verdict: 2026-11-15}\n").unwrap();
+        let history = json!({"id":"keep", "category":"contradiction", "target":"p.good",
+                             "newly_fired_judgments":["d.live"], "reason":"previously flagged"});
+        assert_eq!(revalidate_signals(&record, [history.clone()], 9), [history]);
     }
 
     #[test]

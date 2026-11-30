@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Sessions with a backlog check pending findings in delivery order until the next batch is full. Other sessions can receive or acknowledge notices while the record is being checked.
+- Prompt grounding reuses the record it just checked when deciding whether a recording reminder is due. Both improvements apply automatically.
+
 ## 0.19.1 — 2026-11-29
 
 ### Changed

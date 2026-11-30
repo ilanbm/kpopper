@@ -9,6 +9,7 @@ import platform
 import sqlite3
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 
@@ -22,6 +23,65 @@ def snapshot(root):
         for path in sorted(root.rglob("*"))
         if path.is_file()
     }
+
+
+def check_codex_hook_deadlines(binary, env):
+    """Exercise the two synchronous commands with their shipped Codex timeouts."""
+    timings = {}
+    with tempfile.TemporaryDirectory(prefix="kpop-hook-acceptance-") as folder:
+        root = Path(folder).resolve()
+        state = root / "ingestion"
+        sid = "platform-hook-check"
+        environment = dict(env, TMPDIR=folder, TMP=folder, TEMP=folder)
+        record = root / "GROUNDING.yaml"
+        record.write_text(
+            "schema: {deps: rests_on, snapshot: seen, predicate: wrong_if}\nknown:\n"
+            + "".join(f"  p.value{i}: {{v: {i}}}\n" for i in range(600))
+            + "judgments:\n"
+            + "".join(f"  d.check{i}: {{rests_on: [p.value{i}], seen: {{p.value{i}: {i}}}, "
+                      f"verdict: review, wrong_if: 'p.value{i} == 0'}}\n" for i in range(64)),
+            encoding="utf-8",
+        )
+
+        def invoke(name, args, payload=None, limit=120):
+            started = time.monotonic()
+            result = subprocess.run(
+                [str(binary), "--workspace", str(root), *args], cwd=root, env=environment,
+                input=json.dumps(payload) if payload is not None else None,
+                text=True, encoding="utf-8", capture_output=True, timeout=limit,
+            )
+            if result.returncode:
+                raise RuntimeError(f"{name} failed ({result.returncode}): {result.stderr or result.stdout}")
+            timings[name] = round(time.monotonic() - started, 3)
+            return result.stdout
+
+        invoke("mark", ["mark", str(root / f"kpopper-base-{sid}"), str(record)])
+        invoke("initialize-state", ["ingest", "capture", "--no-start", "--state-dir",
+               str(state), "--file", "-"], {"kind": "report", "source_quote": "The reading is zero.",
+               "event_id": "fixture", "date": "2026-01-01", "target": "p.value0", "value": 0})
+        # Existing installations can have consecutive signals from different
+        # targets, including one that is only reached by the second batch.
+        for i in range(10):
+            signal = {"id": f"notice{i:02d}", "event_id": f"event{i:02d}", "category": "question"}
+            if i in (0, 2, 4, 9):
+                signal.update(category="contradiction", target=f"p.value{i}",
+                              newly_fired_judgments=["d.check0"])
+            (state / "signals" / f"{signal['id']}.json").write_text(json.dumps(signal), encoding="utf-8")
+        start = ["ingestion-hook", "codex", "start", "--state-dir", str(state)]
+        payload = {"session_id": sid, "cwd": str(root), "hook_event_name": "SessionStart"}
+        for name, source, expected in (("startup", "startup", range(8)), ("next-batch", "compact", range(8, 10))):
+            result = json.loads(invoke(name, start, {**payload, "source": source}, limit=10))
+            text = result["hookSpecificOutput"]["additionalContext"]
+            notices = json.loads(text.splitlines()[0].removeprefix("KPOPPER_ATTENTION "))
+            if [n["id"] for n in notices] != [f"notice{i:02d}" for i in expected]:
+                raise RuntimeError(f"{name} returned the wrong hook notices")
+        (root / f"kpopper-ground-{sid}.json").write_text('{"turns":7}', encoding="utf-8")
+        result = json.loads(invoke("prompt", ["_hook", "ground", "codex", "prompt"],
+                         {**payload, "hook_event_name": "UserPromptSubmit", "prompt": "Read p.value0"}, limit=15))
+        context = result["hookSpecificOutput"]["additionalContext"]
+        if "p.value0" not in context or "record untouched" not in context:
+            raise RuntimeError("prompt hook missed the named entry or its due recording reminder")
+    return timings
 
 
 def main():
@@ -150,6 +210,7 @@ def main():
         "files_sha256": files,
         "workspace_sha256": snapshot(workspace),
         "commands": commands,
+        "codex_hook_seconds": check_codex_hook_deadlines(binary, env),
     }
     (output / "manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"

@@ -186,6 +186,20 @@ fn native_recording_reminder_is_prompt_context_with_cooldown_and_no_mark_write()
     );
     assert!(context(&later).contains("18 prompts in"));
     assert_eq!(fs::read(&mark).unwrap(), before);
+
+    // An eligible reminder must still compare the source of this prompt with the
+    // opening mark, including when the record changes outside this conversation.
+    fs::write(work.path().join("GROUNDING.yaml"), "known:\n  p.sample: {v: 2}\n").unwrap();
+    fs::write(&ground, "{\"turns\":7}").unwrap();
+    let changed = native(
+        &["_hook", "ground", "codex", "prompt"],
+        &payload,
+        work.path(),
+        state.path(),
+    );
+    assert!(changed.status.success(), "{}", diagnostic(&changed));
+    assert!(changed.stdout.is_empty() && changed.stderr.is_empty());
+    assert_eq!(fs::read(&mark).unwrap(), before);
 }
 fn python(
     reference: &Path,
