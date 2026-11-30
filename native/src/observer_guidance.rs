@@ -1,4 +1,4 @@
-//! Transfer routine retention to an explicitly enabled observer without duplicate writers.
+//! Transfer routine retention to an native Codex observer without duplicate writers.
 use crate::observer_store::Store;
 use std::path::Path;
 

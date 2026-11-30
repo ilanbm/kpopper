@@ -4,11 +4,11 @@
 
 ### Experimental
 
-- Codex sessions can delegate routine knowledge retention to a native worker while
-  the primary continues its task. Opt in for a specific record with
-  `kpop observer enable --authority-ref AUTHORIZATION-REFERENCE`. The worker
-  receives new evidence from hooks, verifies its writes, and requests the primary’s
-  attention when a decision is needed. Unresolved events remain available for review.
+- Codex now delegates authorized knowledge maintenance to a native observer by
+  default for an existing kpopper record. The worker receives evidence from
+  hooks, verifies its writes and requests help when a decision is needed.
+  Use `kpop observer disable` to opt out for a record. Existing opt-outs are
+  honored. [Observer settings and session authority](docs/native-observer.md)
 
 ## 0.19.2 — 2026-11-30
 

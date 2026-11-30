@@ -1,4 +1,4 @@
-//! Bounded wire contracts for the opt-in native observer.
+//! Bounded wire contracts for the native Codex observer.
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

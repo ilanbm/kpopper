@@ -20,6 +20,25 @@ impl Fixture {
         Self::setup_mode(registered, true)
     }
     fn setup_mode(registered: bool, capture_at_start: bool) -> Self {
+        let f = Self::unconfigured();
+        f.run(
+            &[
+                "enable",
+                "--authority-ref",
+                "disposable fixture authorization",
+            ],
+            None,
+            true,
+        );
+        if registered {
+            f.register();
+        }
+        if capture_at_start {
+            f.hook();
+        }
+        f
+    }
+    fn unconfigured() -> Self {
         let work = tempfile::tempdir().unwrap();
         fs::write(
             work.path().join("GROUNDING.yaml"),
@@ -40,21 +59,6 @@ impl Fixture {
             child,
         };
         f.append("First durable fixture fact.");
-        f.run(
-            &[
-                "enable",
-                "--authority-ref",
-                "disposable fixture authorization",
-            ],
-            None,
-            true,
-        );
-        if registered {
-            f.register();
-        }
-        if capture_at_start {
-            f.hook();
-        }
         f
     }
     fn append(&self, text: &str) {
@@ -182,7 +186,7 @@ impl Fixture {
 }
 
 #[test]
-fn status_of_existing_record_before_opt_in_creates_no_state() {
+fn status_of_unconfigured_record_reports_the_default_without_creating_state() {
     let work = tempfile::tempdir().unwrap();
     let record = work.path().join("GROUNDING.yaml");
     fs::write(&record, "known:\n  seed: {v: 1}\n").unwrap();
@@ -203,12 +207,232 @@ fn status_of_existing_record_before_opt_in_creates_no_state() {
             String::from_utf8_lossy(&output.stdout)
         );
         let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(value["value"]["state"], "disabled");
+        assert_eq!(value["value"]["enabled"], true);
+        assert_eq!(value["value"]["state"], "missing");
+        assert!(value["value"]["authority_ref"].is_null());
         assert_eq!(value["value"]["attention"], json!([]));
         assert!(value["value"]["capture_gap"].is_null());
         assert!(!work.path().join("state").exists());
         assert!(!work.path().join(".kpopper/project.lock").exists());
     }
+}
+
+#[test]
+fn codex_default_hands_off_the_opening_fact_with_session_scoped_authority() {
+    let f = Fixture::unconfigured();
+    assert!(f.hook().to_string().contains("bootstrap or recover"));
+    assert_eq!(f.status()["pending_events"], 0);
+    let args = [
+        "register",
+        "--primary",
+        "primary",
+        "--observer",
+        "observer",
+        "--effort",
+        "high",
+    ];
+    let refused = f.run(&args, None, false);
+    assert!(refused.to_string().contains("authority"), "{refused}");
+    let mut authorized = args.to_vec();
+    authorized.extend([
+        "--authority-ref",
+        "user instruction to maintain this fixture",
+    ]);
+    f.run(&authorized, None, true);
+    assert!(
+        f.claim()["claim"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["text"] == "First durable fixture fact.")
+    );
+    let other = f.run(&["status", "--primary", "other"], None, true);
+    assert!(other["value"]["authority_ref"].is_null());
+}
+
+#[test]
+fn default_activation_on_resume_starts_at_the_current_boundary() {
+    let f = Fixture::unconfigured();
+    let resumed = json!({"session_id":"primary","transcript_path":f.transcript,
+        "hook_event_name":"SessionStart","source":"resume"});
+    assert!(
+        f.run(&["hook"], Some(resumed), true)
+            .to_string()
+            .contains("bootstrap or recover")
+    );
+    f.append("New fact after resuming.");
+    f.run(
+        &[
+            "register",
+            "--primary",
+            "primary",
+            "--observer",
+            "observer",
+            "--effort",
+            "high",
+            "--authority-ref",
+            "maintenance instructions",
+        ],
+        None,
+        true,
+    );
+    let claim = f.claim();
+    let texts: Vec<_> = claim["claim"]["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["New fact after resuming."]);
+}
+
+#[test]
+fn default_startup_retries_an_unfinished_header_without_losing_the_opening_message() {
+    let f = Fixture::unconfigured();
+    let initial = fs::read(&f.transcript).unwrap();
+    fs::write(&f.transcript, b"{").unwrap();
+    assert!(f.hook().is_null());
+    fs::write(&f.transcript, initial).unwrap();
+    let prompt = json!({"session_id":"primary","transcript_path":f.transcript,"hook_event_name":"UserPromptSubmit"});
+    assert!(
+        f.run(&["hook"], Some(prompt), true)
+            .to_string()
+            .contains("bootstrap or recover")
+    );
+    assert_eq!(f.status()["pending_events"], 0);
+    f.run(
+        &[
+            "register",
+            "--primary",
+            "primary",
+            "--observer",
+            "observer",
+            "--effort",
+            "high",
+            "--authority-ref",
+            "user maintenance instructions",
+        ],
+        None,
+        true,
+    );
+    assert_eq!(
+        f.claim()["claim"]["events"][0]["text"],
+        "First durable fixture fact."
+    );
+}
+
+#[test]
+fn concurrent_default_sessions_open_separate_bootstraps_on_one_record() {
+    let f = Fixture::unconfigured();
+    let other = f.transcript.with_file_name("rollout-other.jsonl");
+    fs::write(
+        &other,
+        format!(
+            "{}\n",
+            json!({"type":"session_meta","payload":{"id":"other","source":"cli"}})
+        ),
+    )
+    .unwrap();
+    let other_start = json!({"session_id":"other","transcript_path":other,"hook_event_name":"SessionStart","source":"startup"});
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| f.hook());
+        let second = f.run(&["hook"], Some(other_start), true);
+        (first.join().unwrap(), second)
+    });
+    assert!(
+        first.to_string().contains("bootstrap or recover"),
+        "{first}"
+    );
+    assert!(
+        second.to_string().contains("bootstrap or recover"),
+        "{second}"
+    );
+    f.run(
+        &[
+            "register",
+            "--primary",
+            "primary",
+            "--observer",
+            "observer",
+            "--effort",
+            "high",
+            "--authority-ref",
+            "instructions for primary",
+        ],
+        None,
+        true,
+    );
+    let other_status = f.run(&["status", "--primary", "other"], None, true);
+    assert_eq!(other_status["value"]["pending_events"], 0);
+    assert!(other_status["value"]["authority_ref"].is_null());
+    assert!(other_status["value"]["registration"].is_null());
+}
+
+#[test]
+fn a_late_authority_excludes_earlier_text_on_the_same_primary() {
+    let f = Fixture::unconfigured();
+    f.hook();
+    f.append("Before limited permission.");
+    f.run(
+        &[
+            "register",
+            "--primary",
+            "primary",
+            "--observer",
+            "observer",
+            "--effort",
+            "high",
+            "--authority-ref",
+            "user permits future observations",
+            "--from-now",
+        ],
+        None,
+        true,
+    );
+    assert!(f.claim()["claim"].is_null());
+    f.append("After limited permission.");
+    f.hook();
+    assert_eq!(
+        f.claim()["claim"]["events"][0]["text"],
+        "After limited permission."
+    );
+}
+
+#[test]
+fn explicit_record_enable_does_not_capture_an_earlier_default_session() {
+    let f = Fixture::unconfigured();
+    f.hook();
+    f.append("Before the record-wide grant.");
+    f.run(
+        &["enable", "--authority-ref", "new standing permission"],
+        None,
+        true,
+    );
+    f.run(
+        &["hook"],
+        Some(
+            json!({"session_id":"primary","transcript_path":f.transcript,
+        "hook_event_name":"UserPromptSubmit"}),
+        ),
+        true,
+    );
+    assert_eq!(f.status()["pending_events"], 0);
+    f.register();
+    f.append("After the record-wide grant.");
+    f.hook();
+    assert_eq!(
+        f.claim()["claim"]["events"][0]["text"],
+        "After the record-wide grant."
+    );
+}
+
+#[test]
+fn explicit_disable_before_first_codex_session_wins_over_the_default() {
+    let f = Fixture::unconfigured();
+    f.run(&["disable"], None, true);
+    assert!(f.hook().is_null());
+    assert_eq!(f.status()["enabled"], false);
+    assert_eq!(f.status()["pending_events"], 0);
 }
 
 #[test]

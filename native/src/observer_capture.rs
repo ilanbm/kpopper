@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs::{self, File},
-    io::Read,
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -32,7 +32,10 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn canonical_transcript(path: &Path) -> Result<(PathBuf, File, Vec<u8>, String)> {
+fn canonical_transcript(
+    path: &Path,
+    header_only: bool,
+) -> Result<(PathBuf, File, Vec<u8>, String)> {
     let canonical = path
         .canonicalize()
         .map_err(|e| err(format!("transcript path: {e}")))?;
@@ -48,9 +51,15 @@ fn canonical_transcript(path: &Path) -> Result<(PathBuf, File, Vec<u8>, String)>
     if !opened.is_file() || opened.len() > MAX_SOURCE_BYTES {
         return Err(err("transcript is not regular or exceeds 64 MiB"));
     }
-    let mut bytes = Vec::with_capacity(opened.len() as usize);
-    file.read_to_end(&mut bytes)
-        .map_err(|e| err(format!("read transcript: {e}")))?;
+    let mut bytes = Vec::new();
+    let mut reader = (&mut file).take(MAX_SOURCE_BYTES + 1);
+    if header_only {
+        BufReader::new(reader).read_until(b'\n', &mut bytes)
+    } else {
+        bytes.reserve(opened.len() as usize);
+        reader.read_to_end(&mut bytes)
+    }
+    .map_err(|e| err(format!("read transcript: {e}")))?;
     let after_read = file
         .metadata()
         .map_err(|e| err(format!("transcript metadata after read: {e}")))?;
@@ -63,7 +72,9 @@ fn canonical_transcript(path: &Path) -> Result<(PathBuf, File, Vec<u8>, String)>
         || after.file_type().is_symlink()
         || !same_file(&opened, &after)?
         || !same_file(&opened, &after_read)?
-        || after_read.len() != bytes.len() as u64
+        || after_read.len() > MAX_SOURCE_BYTES
+        || (header_only && after_read.len() < bytes.len() as u64)
+        || (!header_only && after_read.len() != bytes.len() as u64)
     {
         return Err(err("transcript path was replaced while reading"));
     }
@@ -1097,14 +1108,35 @@ fn append_events(
     Ok(true)
 }
 
-/// Pin the current complete transcript boundary for opt-in on an existing session.
+/// Pin the header while a new session waits for delegated authority. An
+/// unfinished header is retried on the next root callback.
+pub(crate) fn opening_cursor(path: &Path, primary: &str) -> Result<Option<Cursor>> {
+    let (canonical, _file, bytes, file_id) = canonical_transcript(path, true)?;
+    let Some(newline) = bytes.iter().position(|byte| *byte == b'\n') else {
+        return Ok(None);
+    };
+    let meta = parse_line(&bytes[..newline])?;
+    if source_session_id(&meta)? != primary {
+        return Err(err("transcript root session does not match primary"));
+    }
+    let header = &bytes[..=newline];
+    Ok(Some(Cursor {
+        source_path: canonical.to_string_lossy().into_owned(),
+        source_identity: source_identity(&file_id, header),
+        offset: header.len() as u64,
+        prefix_sha256: digest(header),
+        excluded_call_ids: Vec::new(),
+    }))
+}
+
+/// Pin the current complete transcript boundary for activation on an existing session.
 /// Pre-activation messages are skipped; open observer/lifecycle calls remain excluded
 /// so their later results cannot enter the first post-activation delta.
 pub fn cursor_at_activation(path: &Path, primary: &str) -> Result<Cursor> {
     if !crate::observer_contract::valid_id(primary) {
         return Err(err("invalid primary id"));
     }
-    let (canonical_path, _file, bytes, file_id) = canonical_transcript(path)?;
+    let (canonical_path, _file, bytes, file_id) = canonical_transcript(path, false)?;
     let path_text = canonical_path.to_string_lossy().into_owned();
     let mut excluded = BTreeSet::new();
     let mut position = 0usize;
@@ -1210,7 +1242,7 @@ pub fn parse_bounded_status(
     }
     let max_events = max_events.min(MAX_EVENTS);
     let max_bytes = max_bytes.min(MAX_CAPTURE_BYTES);
-    let (canonical_path, _file, bytes, file_id) = canonical_transcript(path)?;
+    let (canonical_path, _file, bytes, file_id) = canonical_transcript(path, false)?;
     let path_text = canonical_path.to_string_lossy().into_owned();
 
     // Locate and validate the first root metadata row before emitting anything.

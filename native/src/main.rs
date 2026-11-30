@@ -77,7 +77,7 @@ enum Command {
     Update(ReportCommand),
     /// Capture, process and inspect durable asynchronous source reports.
     Ingest(kpop_native::public_ingestion::CommandOptions),
-    /// Configure and consume the opt-in native observer inbox.
+    /// Configure and consume the native Codex observer inbox.
     Observer(kpop_native::public_observer::CommandOptions),
     /// Deliver bounded ingestion attention through a host hook payload.
     IngestionHook(kpop_native::ingestion_hooks::Options),

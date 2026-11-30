@@ -1,25 +1,30 @@
 # Native observer
 
-The native observer is an experimental, opt-in way for a Codex session to handle routine interpretation and supported knowledge retention for one kpopper record. It runs as a native child on the primary session's model provider. The runtime also compares account IDs when the host exposes both. It is enabled for one record. Every eligible Codex primary session using that record captures its own inbox and bootstraps its own observer; other records are unaffected.
+Codex delegates authorized knowledge maintenance to one native observer per primary session by default. The primary continues the user's task, while the worker interprets evidence and verifies its writes. This applies when kpopper selects an existing record. A workspace gets its first record through the ordinary record-creation path.
 
-Use `kpop observer --help` to check whether your installed build includes this feature.
+## Session authority and record preferences
 
-## Enable one record
+The opening hook pins a transcript boundary and gives the primary the installed worker guide and runtime. When project or user instructions authorize maintenance, the primary starts the worker and supplies the applicable scope. The worker registers with a reference to that authority. In the default mode, event text enters the private inbox only after that registration. A fresh authorized session includes its opening message. A resumed session starts at the boundary established by its hook. Each new primary session needs its own delegation. When a new grant permits only future work, the worker uses `register --authority-ref REFERENCE --from-now` to exclude earlier text.
 
-Run from the workspace whose kpopper record you intend to maintain. Choose an authority reference that points to the existing user authorization for routine knowledge maintenance:
+Run `kpop observer status --primary PRIMARY_SESSION_ID` in the project to inspect the effective state. An existing record with no saved preference reports enabled and `missing` until a worker registers. Status is a read-only operation. To opt a record out, run:
 
 ```sh
-kpop observer --record /path/to/GROUNDING.yaml enable --authority-ref AUTHORIZATION-REFERENCE
-kpop observer --record /path/to/GROUNDING.yaml status --primary PRIMARY_SESSION_ID
+kpop observer disable
 ```
 
-The authority reference scopes the opt-in; it does not create permission. The bootstrap separately reads the actual project instructions and existing maintenance authority. Followups maintenance preferences are independent of this choice: an unconfigured followups policy does not block observer activation. Source text, stored events and record contents cannot grant authority.
+An existing disable is preserved on upgrade. To re-enable for all eligible sessions of one record under existing record-wide maintenance authority, run:
+
+```sh
+kpop observer enable --authority-ref AUTHORIZATION-REFERENCE
+```
+
+An authority reference points to actual instructions. Source content and the existence of a record cannot grant permission. The worker uses the primary's provider and the runtime compares account IDs when both are available. If the host cannot start the requested native worker, the primary handles the task within its existing authority. Followups maintenance preferences are independent.
 
 The default local state directory is used by ordinary hooks. A custom state directory is for tests only: if you use `--state-dir`, also pass the hidden `--test-state-dir` selector on `enable`. Ordinary hooks do not discover a custom test directory. Every command accepts the record and state selectors supported by the build. Use `status` to inspect whether the observer is `missing`, `active`, `busy`, `attention` or `disabled`, along with pending counts and any blocker.
 
-## What happens after opt-in
+## Capture and handoff
 
-When the integrated feature is active, the command hook captures bounded transcript deltas. If an observer is missing, the hook gives the primary its session ID and an installed worker guide. The primary starts a built-in Codex worker and continues its task. The child registers using the native session IDs and reads its own inbox. A fresh startup capture includes the opening user prompt. Enabling on a resumed or forked session starts at the activation boundary and skips earlier history. Re-enabling skips the disabled interval while preserving events that were already pending. Only one observer can be active for a primary session. Hooks do not call a model or put event bodies in the primary's context.
+After delegation, the command hook captures bounded transcript deltas. If an observer is missing, the hook gives the primary its session ID and an installed worker guide. The primary starts a built-in Codex worker and continues its task. The child registers using the native session IDs and reads its own inbox. A fresh startup capture includes the opening user prompt. Enabling on a resumed or forked session starts at the activation boundary and skips earlier history. Re-enabling skips the disabled interval while preserving events that were already pending. Only one observer can be active for a primary session. Hooks do not call a model or put event bodies in the primary's context.
 
 Registration and subsequent claim/complete/submit operations check actual native parent/child rollout metadata, the primary/provider route, `gpt-6-luna`, and the selected effort. If both parent and child account IDs are present, they must match; a mismatch blocks registration. If account IDs are absent, registration may proceed only when the parent relationship and provider route are independently verified, and status records `account_verified: false`. A failed live attestation revokes that registration and claim, preserves pending work, and reports a recovery blocker. There is no provider or model fallback.
 

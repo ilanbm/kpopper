@@ -145,8 +145,14 @@ impl Layout {
                     actual == expected,
                     "state directory belongs to another provenance record",
                 )?,
+                // A concurrent default activation can be between taking this
+                // known record's state.lock and publishing its ownership marker.
+                // Recheck the marker and directory under the lock below.
                 None => require(
-                    fs::read_dir(&root)?.next().is_none(),
+                    fs::read_dir(&root)?.next().is_none()
+                        || (state_dir.is_none()
+                            && fs::symlink_metadata(root.join("state.lock"))
+                                .is_ok_and(|m| m.file_type().is_file())),
                     "existing non-empty state directory is not owned by ingestion",
                 )?,
             }

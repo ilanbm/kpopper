@@ -107,6 +107,36 @@ fn waiting_claim_collects_neighboring_hook_captures_under_one_lease() {
 }
 
 #[test]
+fn upgrade_preserves_explicit_observer_preferences_and_pending_events() {
+    for enabled in [true, false] {
+        let (_temp, _record, s) = store();
+        enabled_store(&s);
+        s.capture(
+            "primary1",
+            None,
+            &batch(vec![event("e1", "primary1", "Existing fact.", 0)], 20),
+        )
+        .unwrap();
+        if !enabled {
+            s.disable().unwrap();
+        }
+        rusqlite::Connection::open(&s.path)
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE sessions DROP COLUMN session_authority_ref; PRAGMA user_version=4;",
+            )
+            .unwrap();
+        let status = s.status("primary1").unwrap();
+        assert_eq!(status.enabled, enabled);
+        assert_eq!(
+            status.authority_ref.as_deref(),
+            Some("maintenance-authorization:test")
+        );
+        assert_eq!(status.pending_events, 1);
+    }
+}
+
+#[test]
 fn disabled_status_for_unseen_sessions_preserves_database_and_lockfiles() {
     let (_temp, _record, s) = store();
     enabled_store(&s);
@@ -740,6 +770,7 @@ fn live_same_owner_claim_returns_remaining_events_and_other_owner_busy_waits() {
     ).unwrap();
     let lock_path = s.path.parent().unwrap().join("writer.lock");
     let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
     let lock_thread = thread::spawn(move || {
         let file = fs::OpenOptions::new()
             .read(true)
@@ -749,12 +780,13 @@ fn live_same_owner_claim_returns_remaining_events_and_other_owner_busy_waits() {
         use fs2::FileExt;
         file.lock_exclusive().unwrap();
         locked_tx.send(()).unwrap();
-        thread::sleep(Duration::from_millis(500));
+        release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
     });
     locked_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     let started = Instant::now();
     assert!(s.claim("primary1", "observer1", 0.2).unwrap().is_none());
     assert!(started.elapsed() >= Duration::from_millis(150));
+    release_tx.send(()).unwrap();
     lock_thread.join().unwrap();
 }
 

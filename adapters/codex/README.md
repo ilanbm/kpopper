@@ -95,7 +95,7 @@ record pointer in place; do not migrate it for this adapter. Desktop/IDE client 
 be validated in the actual client. Native task messaging is a host capability; a host without
 that messaging tool does not gain it by installing these hooks.
 
-The [experimental native observer](../../docs/native-observer.md) is opt-in per record.
-Its command hooks remain silent until enabled; enabling it delegates routine retention
-to an attested native child while preserving the primary's task and existing write authority.
-Read the operating limits and disable/recovery instructions before enabling it.
+Codex uses the [native observer](../../docs/native-observer.md) by default when a
+project has a record and the session authorizes knowledge maintenance. The primary
+delegates to a native worker on its own provider and continues its task. Use
+`kpop observer disable` to opt out for the selected record.

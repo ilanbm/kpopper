@@ -51,7 +51,7 @@ by the session doing the work:
 
 The [record skill](../record/SKILL.md) is where these are written; the [shape reference](references/shape.md) shows the file they land in.
 
-For an explicitly enabled Codex native observer, follow [OBSERVER.md](OBSERVER.md) within the current task’s recording authority.
+In Codex, the [native observer](OBSERVER.md) handles authorized retention by default for an existing record. Follow the supplied bootstrap when the current task permits maintenance. `kpop observer disable` opts the record out.
 
 ## Which skill, when
 
