@@ -91,19 +91,19 @@ class PublicationSource(unittest.TestCase):
 
 
 class ReleaseSelection(unittest.TestCase):
-    def test_distribution_recovery_requires_the_validated_receipt_and_release_dispatch(self):
+    def test_distribution_recovery_requires_the_validated_receipt_and_release_pr(self):
         needs = {"changes": {"result": "success", "outputs": {
             "rust": "true", "platforms": "all", "release": "true", "promotion": "false",
             "validation": "distribution", "recovery": "a" * 64}},
             "record": {"result": "success"}, "native-cli": {"result": "success"}}
-        self.assertEqual(CI.required_failures(needs, pull_request=False), [])
-        self.assertTrue(CI.required_failures(needs, pull_request=True))
+        self.assertEqual(CI.required_failures(needs, pull_request=True), [])
+        self.assertTrue(CI.required_failures(needs, pull_request=False))
         for key, value in (("recovery", ""), ("recovery", "forged"), ("release", "false"),
                            ("validation", "full"), ("promotion", "true"), ("platforms", "linux-x86_64")):
             with self.subTest(key=key), patch.dict(needs["changes"]["outputs"], {key: value}):
-                self.assertTrue(CI.required_failures(needs, pull_request=False))
+                self.assertTrue(CI.required_failures(needs, pull_request=True))
         with patch.dict(needs["changes"], {"result": "failure"}):
-            self.assertTrue(CI.required_failures(needs, pull_request=False))
+            self.assertTrue(CI.required_failures(needs, pull_request=True))
 
     def test_ordinary_code_uses_linux(self):
         self.assertEqual(CI.platforms(["native/src/main.rs"]), "linux-x86_64")
@@ -230,29 +230,46 @@ class PublishBoundary(unittest.TestCase):
         plan = next(step for step in jobs["plan"]["steps"] if step.get("id") == "plan")
         self.assertIn("release_candidate.py --plan", plan["run"])
 
-    def test_candidate_checks_can_read_the_pr_and_bot_dispatches_them(self):
-        self.assertEqual(self.workflow("check.yml")["permissions"]["pull-requests"], "read")
-        self.assertEqual(self.workflow("release.yml")["permissions"]["actions"], "write")
+    def test_release_refresher_leaves_checks_to_the_pull_request(self):
+        check = self.workflow("check.yml")
+        self.assertEqual(check["permissions"]["pull-requests"], "read")
+        self.assertEqual(check["on"]["pull_request"]["branches"], ["main"])
+        self.assertFalse(check["on"]["workflow_dispatch"])
+        self.assertNotIn("actions", self.workflow("release.yml")["permissions"])
         script = (ROOT / ".github/scripts/release.py").read_text()
-        self.assertIn('"workflow", "run", "check.yml", "--ref", branch', script)
+        self.assertNotIn('"workflow", "run", "check.yml"', script)
+
+    def test_publisher_waits_for_the_pr_gate_after_registry_verification(self):
+        gate = self.workflow("publish.yml")["jobs"]["merge-gate"]
+        self.assertTrue({"plan", "publish", "crate", "crate-publish", "crate-served"} <= set(gate["needs"]))
+        self.assertIn("needs.crate-served.result == 'success'", gate["steps"][0]["env"]["PUBLICATION_VERIFIED"])
+        step = gate["steps"][-1]
+        self.assertIn("--rerun-merge-gate", step["run"])
+        self.assertEqual(step["env"]["CHECK_RUN"], '${{ needs.plan.outputs.run_id }}')
+        self.assertEqual(step["env"]["SOURCE"], '${{ needs.plan.outputs.source }}')
+
+    def test_required_gate_reads_exact_candidate_crate_from_the_same_run(self):
+        steps = self.workflow("check.yml")["jobs"]["ci-required"]["steps"]
+        native = next(index for index, step in enumerate(steps) if "--verify-pr" in step.get("run", ""))
+        download, registry = steps[native + 1:native + 3]
+        self.assertEqual(download["with"]["name"], "verified-crate")
+        self.assertEqual(download["with"]["run-id"], "$" + "{{ github.run_id }}")
+        self.assertIn("publish_crate.py --served", registry["run"])
+        self.assertEqual(download["if"], steps[native]["if"])
+        self.assertEqual(registry["if"], steps[native]["if"])
 
     def test_recovery_is_explicit_and_cannot_supply_publication_artifacts(self):
         workflow = self.workflow("check.yml")
-        inputs = workflow["on"]["workflow_dispatch"]["inputs"]
-        self.assertIn("recovery_baseline_run", inputs)
-        self.assertIn("recovery_windows_run", inputs)
         changes = workflow["jobs"]["changes"]
         self.assertEqual(changes["outputs"]["validation"],
                          "${{ steps.recovery.outputs.validation || steps.select.outputs.validation }}")
         self.assertEqual(changes["outputs"]["recovery"], "${{ steps.recovery.outputs.evidence_sha256 }}")
         self.assertEqual(changes["outputs"]["platforms"],
                          "${{ steps.recovery.outputs.platforms || steps.select.outputs.platforms }}")
-        guard = next(step for step in changes["steps"] if step.get("name") ==
-                     "Validate recovery inputs before selecting checks")
-        for condition in ('test "$GITHUB_EVENT_NAME" = workflow_dispatch', 'test "$RELEASE" = true',
-                          'test -n "$RELEASE_PR"', 'test -n "$BASELINE_RUN"', 'test -n "$WINDOWS_RUN"'):
-            self.assertIn(condition, guard["run"])
         recovery = next(step for step in changes["steps"] if step.get("id") == "recovery")
+        self.assertIn("steps.candidate.outputs.recovery_baseline_run", recovery["if"])
+        self.assertIn("steps.candidate.outputs.recovery_windows_run", recovery["env"]["WINDOWS_RUN"])
+        self.assertIn("github.event.pull_request.number", recovery["env"]["RELEASE_PR"])
         self.assertIn("release_recovery.py", recovery["run"])
         self.assertIn('--source "$SOURCE"', recovery["run"])
         self.assertNotIn("actions", workflow["permissions"])
@@ -299,8 +316,9 @@ class PublishBoundary(unittest.TestCase):
         script = next(step["run"] for step in workflow["jobs"]["publish"]["steps"]
                       if "publish_release.py" in step.get("run", ""))
         self.assertIn("--source-directory candidate", script)
-        rerun = workflow["jobs"]["merge-gate"]["steps"][0]["run"]
-        self.assertIn("/actions/jobs/$GATE_JOB/rerun", rerun)
+        gate_checkout = next(step["with"] for step in workflow["jobs"]["merge-gate"]["steps"]
+                             if step.get("uses", "").startswith("actions/checkout@"))
+        self.assertEqual(gate_checkout["ref"], "$" + "{{ github.sha }}")
 
     def test_publisher_and_refresher_serialize_candidate_changes(self):
         publisher, refresher = self.workflow("publish.yml"), self.workflow("release.yml")

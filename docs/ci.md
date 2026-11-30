@@ -53,8 +53,8 @@ Ordinary pushes to main run the record and contract checks alone. A commit that 
 `VERSION` only verifies that its complete Git tree matches the published candidate and that
 all native downloads remain available. It does not repeat the candidate's tests or builds.
 The `candidate-checked` job rejects failed or unexpectedly skipped selected checks. The
-required `ci-required` job also refuses to merge a release candidate until its native
-release is public. Manual full diagnostic checks remain available.
+required `ci-required` job also verifies the public native downloads and exact crate before
+a release PR can merge. Manual full diagnostic checks remain available.
 
 Before provisioning expensive jobs, `changes` validates the committed native bundles,
 their source identity and the corresponding-source archive. Native checks then run beside
@@ -83,27 +83,46 @@ available for packaging diagnostics; it does not authorize publication.
 Release PRs contain one version/changelog commit on the current main. The release bot
 promotes curated `Unreleased` notes into that version's changelog entry and release
 PR body, retaining a list of included PRs. See [writing release notes](release-notes.md).
-The bot
-explicitly dispatches `check.yml` on that branch, because PRs written by `GITHUB_TOKEN` do
-not trigger another workflow automatically. Checks and packages use the exact candidate
-commit; ordinary PR checks retain their synthetic merge tree. `ci-required` initially fails
-with the unavailable release while `candidate-checked` records whether the tests passed.
+Approve the workflow on the release PR if GitHub asks. The bot uses the repository's
+GitHub Actions token, so opening or updating the PR can leave its checks waiting for
+approval. The PR's **kpopper check** run is the only release build. It checks and packages
+the exact candidate commit and verifies that its tree matches GitHub's test merge tree.
+If GitHub created no run for the current commit, a maintainer can reopen the PR to start it.
+`candidate-checked` records the result, while `ci-required` initially fails because the
+release is not yet public. Manual dispatch of the check workflow is for diagnostics.
 
-To release, run **publish** from **main**, supplying the release PR number and its **kpopper
-check** run ID. This is the explicit decision to publish an immutable version. The trusted
-publisher verifies the current same-repository PR, its version-only changes, originating
-workflow and SHA, and successful candidate checks. It downloads the existing artifacts by
-run ID; it never rebuilds distributions. The asset verifier requires all five targets and
-checks their version, source commit, contents and hashes. Publisher scripts come from main,
-not from downloaded artifacts or the candidate checkout. The crate is published from the
-same tagged candidate using the existing registry verification and identity boundary.
+To release, run **publish** from **main**, supplying the release PR number and the run ID
+of that PR's completed check. This is the explicit decision to publish an immutable
+version. The trusted publisher checks the repository, PR, branch, exact candidate SHA,
+version-only changes and successful candidate checks. It downloads the five existing
+distribution artifacts by run ID, verifies them and publishes those bytes. The crate
+uses the same candidate and the existing trusted registry workflow.
 
-After publication, anonymous download URLs are checked and only the small `ci-required`
-job is rerun. Merge the release PR once that gate succeeds. Native is available first;
-merging exposes the corresponding plugin. A squash merge may change the commit ID, but it
-must preserve the entire tested tree; the release tag remains on the original candidate.
-Nothing merges automatically. Manual checks on a version-changing branch must supply
-`release_pr` and pass the same publication gate; a diagnostic dispatch cannot bypass it.
+Once the anonymous downloads and crates.io bytes are verified, the publisher reruns
+only the PR run's small `ci-required` job and waits for it to pass. Then merge the
+release PR to expose the corresponding plugin. A squash merge may change the commit
+ID and must preserve the complete tested tree. The release tag remains on the original
+candidate.
+
+Use a single terminal process per wait. These commands poll GitHub every 30 seconds
+and return one result on completion, failure, required approval or timeout. They
+retry brief API interruptions inside the process. The wait runs in Python and `gh`,
+outside the model. The candidate command treats the expected
+prepublication `ci-required` failure separately from a failed candidate.
+
+```sh
+export GITHUB_REPOSITORY=ilanbm/kpopper
+python3 .github/scripts/release_candidate.py --wait-candidate --pr "$release_pr" --run-id "$check_run"
+python3 .github/scripts/release_candidate.py --wait-publisher --run-id "$publish_run"
+```
+
+Use the candidate command before dispatching **publish**. Use the publisher command
+with the run ID of that dispatch. Its success includes verification of the merge gate.
+
+For the narrow Windows fixture recovery flow, add `Release-Recovery: BASELINE_RUN WINDOWS_RUN`
+to the refreshed release PR body before approving its check. The run validates both
+receipts and rebuilds all distributions from the current candidate. Omit the line for
+ordinary checks. An invalid or stale recovery request fails the check.
 
 The existing main ruleset must require `ci-required` **and require branches to be up to
 date before merging**. Publication refuses if this prerequisite is absent. This prevents a

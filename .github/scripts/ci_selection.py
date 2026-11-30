@@ -462,10 +462,10 @@ def required_failures(needs, pull_request=True):
     validation = outputs.get("validation")
     recovery = outputs.get("recovery", "")
     verified_recovery = (validation == "distribution" and release == "true" and scope == "all" and not promotion
-                         and not pull_request and isinstance(recovery, str)
+                         and pull_request and isinstance(recovery, str)
                          and re.fullmatch(r"[0-9a-f]{64}", recovery))
     if recovery and not verified_recovery:
-        failures.append("recovery receipt requires a release recovery dispatch")
+        failures.append("recovery receipt requires a checked release pull request")
     if validation not in ("full", "readers") and not verified_recovery:
         failures.append("missing or invalid native validation")
     if validation == "readers" and scope != "linux-x86_64":
