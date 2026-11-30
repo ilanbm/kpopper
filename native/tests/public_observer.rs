@@ -521,13 +521,16 @@ fn post_spawn_handoff_only_marks_the_successful_native_observer_handle_once() {
 fn direct_messages_are_scoped_to_the_healthy_observer_and_allow_replies_to_its_blocker() {
     use fs2::FileExt;
     use kpop_native::{observer_contract::Claim, observer_store::Store};
-    let f = Fixture::setup_mode(false, false);
+    let mut f = Fixture::setup_mode(false, false);
     let observer_id = "d5789a88-bfed-40b3-9242-af2684b11a66";
     let mut child: Vec<Value> = fs::read_to_string(&f.child).unwrap().lines()
         .map(|line| serde_json::from_str(line).unwrap()).collect();
     child[0]["payload"]["id"] = json!(observer_id);
     child[0]["payload"]["source"]["subagent"]["thread_spawn"]["agent_path"] = json!("/root/observer");
     let lines: Vec<_> = child.iter().map(Value::to_string).collect();
+    let path = f.child.with_file_name(format!("rollout-{observer_id}.jsonl"));
+    fs::rename(&f.child, &path).unwrap();
+    f.child = path;
     fs::write(&f.child, format!("{}\n", lines.join("\n"))).unwrap();
     f.append("A second event can ask the primary for a decision.");
     f.hook();
