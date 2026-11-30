@@ -118,10 +118,13 @@ class EvidenceZip(unittest.TestCase):
 class AdmissionOutputs(unittest.TestCase):
     def test_gate_outputs_are_bound_to_the_saved_receipt_after_success(self):
         source = "a" * 40
-        candidate = SimpleNamespace(fetch_pr=lambda _: {"head": {"sha": source}})
+        candidate = SimpleNamespace(current_event_pr=lambda _: {"head": {"sha": source}},
+                                    recovery_runs=lambda _: ("1", "2"))
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
-            env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_SHA": source,
+            event = root / "event.json"
+            event.write_text(json.dumps({"pull_request": {"number": 3}}))
+            env = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event),
                    "GITHUB_REPOSITORY": "ilanbm/kpopper", "GITHUB_OUTPUT": str(root / "outputs")}
             args = ["--baseline-run", "1", "--windows-run", "2", "--source", source,
                     "--pr", "3", "--receipt", str(root / "receipt.json")]
@@ -136,10 +139,13 @@ class AdmissionOutputs(unittest.TestCase):
 
     def test_failed_admission_never_emits_a_receipt_or_gate_outputs(self):
         source = "a" * 40
-        candidate = SimpleNamespace(fetch_pr=lambda _: {"head": {"sha": source}})
+        candidate = SimpleNamespace(current_event_pr=lambda _: {"head": {"sha": source}},
+                                    recovery_runs=lambda _: ("1", "2"))
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
-            env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_SHA": source,
+            event = root / "event.json"
+            event.write_text(json.dumps({"pull_request": {"number": 3}}))
+            env = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event),
                    "GITHUB_REPOSITORY": "ilanbm/kpopper", "GITHUB_OUTPUT": str(root / "outputs")}
             args = ["--baseline-run", "1", "--windows-run", "2", "--source", source,
                     "--pr", "3", "--receipt", str(root / "receipt.json")]

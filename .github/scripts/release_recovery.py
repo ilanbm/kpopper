@@ -438,15 +438,24 @@ def main(argv=None):
     try:
         require(all(re.fullmatch(r"[1-9][0-9]*", value) for value in (args.baseline_run, args.windows_run, args.pr))
                 and args.baseline_run != args.windows_run and sha(args.source), "invalid recovery inputs")
-        require(os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-                and os.environ.get("GITHUB_SHA") == args.source, "recovery requires an exact release dispatch")
+        require(os.environ.get("GITHUB_EVENT_NAME") == "pull_request",
+                "recovery requires the release pull request check")
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import release_candidate
-        pr = release_candidate.fetch_pr(args.pr)
-        require(pr["head"]["sha"] == args.source, "release candidate moved")
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+        snapshot = event["pull_request"]
+        require(str(snapshot["number"]) == args.pr, "wrong recovery pull request")
+
+        def confirm_candidate():
+            pr = release_candidate.current_event_pr(snapshot)
+            require(pr["head"]["sha"] == args.source, "release candidate moved")
+            require(release_candidate.recovery_runs(pr) == (args.baseline_run, args.windows_run),
+                    "release recovery inputs changed or were not requested")
+
+        confirm_candidate()
         result = recover(os.environ["GITHUB_REPOSITORY"], args.baseline_run, args.windows_run, args.source)
-        # Recheck current-main and release-PR identity after the network reads.
-        require(release_candidate.fetch_pr(args.pr)["head"]["sha"] == args.source, "release candidate moved")
+        # Recheck current-main, release-PR identity and opt-in after the network reads.
+        confirm_candidate()
         receipt = json.dumps(result, indent=2) + "\n"
         Path(args.receipt).write_text(receipt)
         print(json.dumps(result, indent=2))

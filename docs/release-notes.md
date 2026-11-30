@@ -57,11 +57,10 @@ notes should explain material limitations without publishing private receipts.
 
 ## Publication
 
-The [CI guide](ci.md) is the publication contract. The release candidate is checked
-and built first. The publish workflow releases those exact native artifacts and
-publishes/verifies the crate through its existing trusted registry flow. After
-publication the release gate is rerun before the version PR merges. Do not run a
-separate preliminary `cargo publish` as part of this workflow.
+The [CI guide](ci.md) is the publication contract. Use the release PR's check run to
+validate and build the candidate. The publish workflow releases those exact native
+artifacts, verifies the crate through the trusted registry flow and reruns the PR's
+merge gate. Merge the version PR after the publisher succeeds.
 
 The changelog generator is covered by `python3 -m unittest tests.test_release`,
 including note promotion, historical preservation, duplicate/misplaced section

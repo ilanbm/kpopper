@@ -38,8 +38,8 @@ PR_IN_SUBJECT = re.compile(r"\(#(\d+)\)\s*$")
 DECISION_ADDED = re.compile(r"^\+  ((?:d|decision)\.[A-Za-z0-9_]+):", re.M)
 
 
-def sh(*args, check=True, cwd=None):
-    p = subprocess.run(list(args), cwd=cwd or ROOT, capture_output=True, text=True)
+def sh(*args, check=True, cwd=None, timeout=None):
+    p = subprocess.run(list(args), cwd=cwd or ROOT, capture_output=True, text=True, timeout=timeout)
     if check and p.returncode:
         raise SystemExit(f"{' '.join(args)}\n{p.stderr.strip()}")
     return p.stdout
@@ -142,8 +142,9 @@ def pr_body(version, previous, bump, merged, decisions, *, notes=""):
         lines += ["", "## Decisions the record gained", ""] + [f"- `{d}`" for d in decisions]
     lines += ["", "---", "",
               "This candidate builds every native distribution and selects tests from all changes "
-              "since the last published release. When candidate-checked passes, run the publish "
-              "workflow on main with this PR number and check run ID. The ci-required gate stays "
+              "since the last published release. Approve the workflow on this PR if GitHub is "
+              "waiting for approval. When candidate-checked passes, run the publish workflow on main "
+              "with this PR number and its pull-request check run ID. The ci-required gate stays "
               "red until the matching native downloads are public, then only that gate is rerun. "
               "Publication freezes this candidate; merge it to expose the matching plugin. "
               "It never merges by itself. Published version numbers cannot be reused.", "",
@@ -254,7 +255,6 @@ def main(argv):
     for name, text in with_version(texts, nxt).items():
         (ROOT / name).write_text(text, encoding="utf-8")
     log.write_text(prepend(history, entry), encoding="utf-8")
-    # The bot's PR event does not trigger checks. Dispatch the candidate workflow below.
     sh("kpop", "--frozen", "check")
     sh("kpop", "--frozen", "experimental", "hub", "--verify")
     sh("git", "add", "CHANGELOG.md", *VERSION_FILES)
@@ -286,11 +286,6 @@ def main(argv):
             return 1
         print(p.stdout.strip())
     body_file.unlink(missing_ok=True)
-    number = sh("gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number",
-                "--jq", ".[0].number").strip()
-    if not number.isdigit():
-        raise SystemExit("release PR was not found; candidate checks were not dispatched")
-    sh("gh", "workflow", "run", "check.yml", "--ref", branch, "-f", f"release_pr={number}")
     return 0
 
 
