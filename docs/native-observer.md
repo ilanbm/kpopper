@@ -27,6 +27,8 @@ The CLI returns JSON with `schema: observer/v1` and the command result under `va
 
 Routine successful maintenance and receipts stay quiet. One positive delegation notice is emitted per session epoch. Missing observer with recoverable pending events produces a bootstrap notice. Blockers or findings that need attention use the existing delivery route; notices do not include source snippets and are deduplicated by fingerprint/epoch.
 
+A compact claim keeps user and assistant messages intact and previews long tool results. Use `observer read --claim-file CLAIM_FILE --event-id ID` to page through the sanitized captured text, or add `--find LITERAL` to locate an exact passage. Offsets refer to UTF-8 bytes within that event. The source range and digest identify its original transcript row. Continue with `next_offset` for pages or `next_match_offset` for further occurrences. The `truncated` flag describes the capture limit. Reads depend on the current claim and leave the inbox and write receipts unchanged.
+
 `observer submit --compact` shortens the applied reply by omitting its embedded mutation proof body. The source and receipt identifiers and diagnostics remain in the reply. The writer keeps the complete receipt for `kpop ingest status --event-id ID`, using the raw `value.receipt.event_id` from the submit reply. Non-applied replies keep their full detail.
 
 ## Time, recovery and pending work

@@ -1327,6 +1327,23 @@ impl Store {
         sql(tx.commit())?;
         Ok(())
     }
+    pub(super) fn pending_claim_event<'a>(
+        &self,
+        claim: &'a C::Claim,
+        id: &str,
+    ) -> Result<&'a C::Event> {
+        let event = claim
+            .events
+            .iter()
+            .find(|event| event.id == id)
+            .ok_or_else(|| Error("event is not in this claim".into()))?;
+        let mut connection = self.connect()?;
+        let tx = sql(connection.transaction())?;
+        self.verify_claim(&tx, claim, false)?;
+        self.pending_targets(&tx, &claim.primary_id, std::slice::from_ref(&event.id))?;
+        sql(tx.commit())?;
+        Ok(event)
+    }
     pub fn complete(&self, claim: &C::Claim, completion: &C::Completion) -> Result<C::Status> {
         let Some(_lock) = self.writer_with_retry()? else {
             return Err(Error("observer_writer_busy".into()));

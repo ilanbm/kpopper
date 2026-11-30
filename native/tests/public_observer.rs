@@ -192,6 +192,157 @@ fn status_of_existing_record_before_opt_in_creates_no_state() {
 }
 
 #[test]
+fn compact_claim_keeps_deep_tool_evidence_readable_with_its_original_provenance() {
+    let f = Fixture::setup(true);
+    let decision = "החלטה מאושרת: רציף שבע";
+    let text = format!(
+        "{}{}\n{}",
+        "routine check\n".repeat(730),
+        decision,
+        "later note\n".repeat(190)
+    );
+    writeln!(
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&f.transcript)
+            .unwrap(),
+        "{}",
+        json!({
+            "type":"response_item", "timestamp":"2026-11-30T10:00:00Z",
+            "payload":{"type":"function_call_output","call_id":"inspection","output":text}
+        })
+    )
+    .unwrap();
+    f.hook();
+    let value = f.run(
+        &[
+            "claim",
+            "--compact",
+            "--primary",
+            "primary",
+            "--observer",
+            "observer",
+            "--wait-seconds",
+            "0",
+        ],
+        None,
+        true,
+    )["value"]
+        .clone();
+    let claim_file = value["claim_file"].as_str().unwrap();
+    let events = value["claim"]["events"].as_array().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event["text"] == "First durable fixture fact.")
+    );
+    let preview = events.iter().find(|event| event["role"] == "tool").unwrap();
+    assert!(preview.get("text").is_none());
+    assert!(preview["preview"].as_str().unwrap().len() <= 512);
+    assert!(!preview.to_string().contains(decision));
+    assert_eq!(preview["text_bytes"], text.len());
+    let id = preview["id"].as_str().unwrap();
+    let read = f.run(
+        &[
+            "read",
+            "--claim-file",
+            claim_file,
+            "--event-id",
+            id,
+            "--find",
+            decision,
+            "--limit",
+            "128",
+        ],
+        None,
+        true,
+    )["value"]
+        .clone();
+    assert_eq!(read["match_offset"], text.find(decision).unwrap());
+    let start = read["offset"].as_u64().unwrap() as usize;
+    let end = read["end_offset"].as_u64().unwrap() as usize;
+    assert_eq!(read["text"], &text[start..end]);
+    assert!(read["text"].as_str().unwrap().contains(decision));
+    for key in [
+        "source_identity",
+        "start_byte",
+        "end_byte",
+        "source_sha256",
+        "text_sha256",
+        "truncated",
+        "redacted",
+    ] {
+        assert_eq!(read[key], preview[key], "{key}");
+    }
+    let full = f.claim();
+    assert_eq!(
+        full["claim"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == id)
+            .unwrap()["text"],
+        text
+    );
+    let not_found = f.run(
+        &[
+            "read",
+            "--claim-file",
+            claim_file,
+            "--event-id",
+            id,
+            "--find",
+            "not an inspection row",
+        ],
+        None,
+        true,
+    );
+    assert!(not_found["value"]["match_offset"].is_null());
+    assert_eq!(not_found["value"]["searched_to"], text.len());
+    let split_character = (text.find(decision).unwrap() + 1).to_string();
+    f.run(
+        &[
+            "read",
+            "--claim-file",
+            claim_file,
+            "--event-id",
+            id,
+            "--offset",
+            &split_character,
+        ],
+        None,
+        false,
+    );
+    f.run(
+        &["read", "--claim-file", claim_file, "--event-id", "absent"],
+        None,
+        false,
+    );
+    f.run(
+        &[
+            "complete",
+            "--claim-file",
+            claim_file,
+            "--event-ids",
+            id,
+            "--outcome",
+            "quiet",
+            "--reason",
+            "fixture",
+        ],
+        None,
+        true,
+    );
+    // The file still exists for the uncompleted message. A terminal event no longer has a detail read.
+    assert!(std::path::Path::new(claim_file).is_file());
+    f.run(
+        &["read", "--claim-file", claim_file, "--event-id", id],
+        None,
+        false,
+    );
+}
+
+#[test]
 fn hook_in_a_never_enabled_workspace_creates_no_project_or_observer_state() {
     let fixture = Fixture::new();
     let work = tempfile::tempdir().unwrap();

@@ -1,4 +1,6 @@
 //! Public runtime adapter for the opt-in native observer inbox.
+mod claim_view;
+
 use crate::{Error, Result, observer_contract as C, observer_store::Store};
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
@@ -27,6 +29,7 @@ pub enum Command {
     Status(Status),
     Register(Register),
     Claim(ClaimArgs),
+    Read(ReadArgs),
     Complete(Complete),
     Submit(Submit),
     Prepared(Prepared),
@@ -71,6 +74,25 @@ pub struct ClaimArgs {
     pub observer: String,
     #[arg(long, default_value_t = 50.0)]
     pub wait_seconds: f64,
+    /// Preview long tool results. The private claim retains their complete captured text.
+    #[arg(long)]
+    pub compact: bool,
+}
+#[derive(Clone, Debug, Args)]
+pub struct ReadArgs {
+    #[arg(long)]
+    pub claim_file: PathBuf,
+    #[arg(long)]
+    pub event_id: String,
+    /// Starting byte in the captured UTF-8 event text.
+    #[arg(long, default_value_t = 0)]
+    pub offset: usize,
+    /// Maximum returned UTF-8 bytes.
+    #[arg(long, default_value_t = 2048)]
+    pub limit: usize,
+    /// Find a literal substring in the captured text at or after the offset.
+    #[arg(long)]
+    pub find: Option<String>,
 }
 #[derive(Clone, Debug, Args)]
 pub struct Complete {
@@ -601,10 +623,22 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
                 let mut path = selected.path.clone();
                 path.set_file_name(format!("claim-{}.json", c.token));
                 private_json(&path, &serde_json::to_value(c)?)?;
-                json!({"claim":c,"claim_file":path})
+                json!({"claim":claim_view::render(c, a.compact)?,"claim_file":path})
             } else {
                 json!({"claim":null})
             }
+        }
+        Command::Read(a) => {
+            let existing = if options.record.is_none() && options.state_dir.is_none() {
+                Store::for_workspace_hook(cwd)?
+            } else {
+                Store::existing(&selected_record(options, cwd)?, options.state_dir.as_deref(), cwd)?
+            };
+            let s = existing.ok_or_else(|| Error("no existing observer inbox".into()))?;
+            let claim: C::Claim = serde_json::from_value(private_read(&s, cwd, &a.claim_file)?)?;
+            verify_live_attestation(&s, cwd, &claim.primary_id, &claim.observer_id)?;
+            let event = s.pending_claim_event(&claim, &a.event_id)?;
+            claim_view::read(event, a.offset, a.limit, a.find.as_deref())?
         }
         Command::Complete(a) => {
             let s = store(options, cwd)?;
