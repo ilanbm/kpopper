@@ -465,20 +465,29 @@ fn passive_lifecycle_capture_does_not_consume_bootstrap_notice() {
 }
 
 #[test]
-fn active_attested_capture_is_the_only_state_that_suppresses_primary_handoff() {
+fn an_event_handed_back_to_the_primary_does_not_end_routine_delegation() {
     let f = Fixture::setup(true);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_kpop"))
-        .args(["session-context", "--host", "codex", "--event", "PostToolUse"])
-        .current_dir(f.work.path())
-        .env("XDG_STATE_HOME", f.work.path().join("state"))
-        .env("TMPDIR", f.work.path())
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
-        .spawn().unwrap();
-    child.stdin.take().unwrap().write_all(json!({"cwd":f.work.path(),
-        "session_id":"primary", "turn_id":"turn-after-capture"}).to_string().as_bytes()).unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert!(output.stdout.is_empty());
+    let handoff = |turn: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_kpop"))
+            .args(["session-context", "--host", "codex", "--event", "PostToolUse"])
+            .current_dir(f.work.path())
+            .env("XDG_STATE_HOME", f.work.path().join("state"))
+            .env("TMPDIR", f.work.path())
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().unwrap();
+        child.stdin.take().unwrap().write_all(json!({"cwd":f.work.path(),
+            "session_id":"primary", "turn_id":turn}).to_string().as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        output.stdout
+    };
+    assert!(handoff("turn-after-capture").is_empty());
+    f.complete(&f.claim(), "needs_primary");
+    assert_eq!(f.status()["blocker"], "observer_needs_primary");
+    f.append("Another authorized observation for the same worker.");
+    f.hook();
+    assert!(!f.claim()["claim"].is_null());
+    assert!(handoff("turn-after-event-attention").is_empty());
 }
 
 #[test]

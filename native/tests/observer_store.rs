@@ -324,6 +324,7 @@ fn live_submit_lock_prevents_claim_replacement_and_suppresses_bootstrap() {
             .unwrap()
     });
     entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(s.owns_routine_retention("primary1").unwrap());
     let db = rusqlite::Connection::open(&s.path).unwrap();
     db.execute(
         "UPDATE sessions SET claim_until=0,registration_until=0 WHERE primary_id=?1",
@@ -331,6 +332,7 @@ fn live_submit_lock_prevents_claim_replacement_and_suppresses_bootstrap() {
     )
     .unwrap();
     drop(db);
+    assert!(!s.owns_routine_retention("primary1").unwrap());
     let busy = s.status("primary1").unwrap();
     assert_eq!(busy.state, "busy");
     assert!(!busy.bootstrap_required);
@@ -906,14 +908,18 @@ fn actual_writer_terminal_states_are_not_confused_with_canonical_application() {
 fn capture_blocker_is_bounded_and_clears_only_its_own_prefix() {
     let (_temp, _record, s) = store();
     enabled_store(&s);
+    s.capture("primary1", None, &batch(vec![event("e1", "primary1", "A reading.", 0)], 20)).unwrap();
     register(&s, "primary1", "observer1");
+    assert!(s.owns_routine_retention("primary1").unwrap());
     s.capture_blocker("primary1", Some(&"x".repeat(2000)))
         .unwrap();
+    assert!(!s.owns_routine_retention("primary1").unwrap());
     let blocker = s.status("primary1").unwrap().blocker.unwrap();
     assert!(blocker.starts_with("observer_capture:"));
     assert!(blocker.len() <= 512);
     s.capture_blocker("primary1", None).unwrap();
     assert!(s.status("primary1").unwrap().blocker.is_none());
+    assert!(s.owns_routine_retention("primary1").unwrap());
     rusqlite::Connection::open(&s.path)
         .unwrap()
         .execute(
@@ -928,6 +934,7 @@ fn capture_blocker_is_bounded_and_clears_only_its_own_prefix() {
     );
     s.capture_blocker("primary1", Some("new parse error"))
         .unwrap();
+    assert!(!s.owns_routine_retention("primary1").unwrap());
     assert_eq!(
         s.status("primary1").unwrap().blocker.as_deref(),
         Some("observer_needs_primary")

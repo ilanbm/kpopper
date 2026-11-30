@@ -401,15 +401,27 @@ impl Store {
         sql(tx.commit())?;
         Ok(st)
     }
-    /// Health snapshot for primary handoff decisions. Unlike public status, this
-    /// does not replace a healthy state with the transient writer-lock overlay.
-    pub fn status_for_handoff(&self, primary: &str) -> Result<C::Status> {
+    /// An individual event needing attention, or a write in progress, does not
+    /// transfer ownership of the rest of the session back to the primary.
+    pub fn owns_routine_retention(&self, primary: &str) -> Result<bool> {
         C::check(C::valid_id(primary), "invalid primary id")?;
-        let mut c = self.connect()?;
-        let tx = sql(c.transaction())?;
-        let st = self.status_tx(&tx, primary)?;
-        sql(tx.commit())?;
-        Ok(st)
+        let c = self.connect()?;
+        let row: Option<(String, String)> = sql(c.query_row(
+            "SELECT s.cursor_json, s.registration_json
+             FROM sessions AS s CROSS JOIN settings AS cfg
+             WHERE cfg.singleton=1 AND cfg.enabled=1 AND length(trim(cfg.authority_ref))>0
+               AND s.primary_id=?1 AND s.registration_until>?2
+               AND s.cursor_json IS NOT NULL AND s.registration_json IS NOT NULL
+               AND s.capture_blocked_cursor_json IS NULL
+               AND coalesce(s.blocker,'')<>'observer_attestation_failed'
+               AND substr(coalesce(s.blocker,''),1,length(?3))<>?3",
+            params![primary, now(), CAPTURE_BLOCKER_PREFIX],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional())?;
+        let Some((cursor, registration)) = row else { return Ok(false) };
+        let _: C::Cursor = serde_json::from_str(&cursor)?;
+        let registration: C::Registration = serde_json::from_str(&registration)?;
+        Ok(registration.parent_id == primary)
     }
     /// Bounded diagnostic handles for primary recovery, without raw source text.
     pub fn attention(&self, primary: &str) -> Result<Vec<V>> {
