@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.19.2 — 2026-11-30
 
 ### Experimental
 
