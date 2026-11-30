@@ -1,12 +1,14 @@
-//! Transfer routine retention to an explicitly enabled observer without duplicate writers.
-use crate::observer_store::Store;
+//! Transfer authorized Codex retention while keeping a primary fallback.
+use crate::observer_store::{RetentionRoute, Store};
 use std::path::Path;
 
-/// Activation records delegation intent, not a claim that any event was retained.
-/// The observer hook separately reports bootstrap, failed capture and attestation blockers.
-pub fn owns_retention(cwd: &Path, primary: &str) -> bool {
+pub(crate) fn route(cwd: &Path, primary: &str) -> RetentionRoute {
     let Ok(Some(store)) = Store::for_workspace_hook(cwd) else {
-        return false;
+        return RetentionRoute::Primary;
     };
-    store.owns_routine_retention(primary).unwrap_or(false)
+    store.retention_route(primary).unwrap_or(RetentionRoute::Primary)
+}
+
+pub fn owns_retention(cwd: &Path, primary: &str) -> bool {
+    route(cwd, primary) == RetentionRoute::Observer
 }
