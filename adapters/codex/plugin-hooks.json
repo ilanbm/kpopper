@@ -40,6 +40,28 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
+            "timeout": 10,
+            "additionalContextLimit": 1800
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(collaborationsend_message|send_message|collaboration[.]send_message)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -99,6 +121,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
+            "timeout": 10,
+            "additionalContextLimit": 1800
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [
@@ -148,6 +180,16 @@
             "additionalContextLimit": 0
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
+            "timeout": 10,
+            "additionalContextLimit": 1800
+          }
+        ]
       }
     ],
     "Stop": [
@@ -159,6 +201,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
+            "timeout": 10,
+            "additionalContextLimit": 1800
+          }
+        ]
       }
     ],
     "PreCompact": [
@@ -168,6 +220,16 @@
             "type": "command",
             "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" \"continuation_hook.py\" codex",
             "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
+            "timeout": 10,
+            "additionalContextLimit": 1800
           }
         ]
       }
@@ -190,6 +252,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
+            "timeout": 10,
+            "additionalContextLimit": 1800
+          }
+        ]
       }
     ],
     "Interrupt": [
@@ -199,6 +271,18 @@
             "type": "command",
             "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" \"continuation_hook.py\" codex",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
+            "timeout": 10,
+            "additionalContextLimit": 1800
           }
         ]
       }

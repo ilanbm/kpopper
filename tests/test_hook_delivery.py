@@ -26,9 +26,9 @@ SCRIPT_PATH = re.compile(r'(\$CLAUDE_PLUGIN_ROOT|\$PLUGIN_ROOT|\$\{extensionPath
 NATIVE_ROUTES = {'session_start.py': ('session-start',), 'ingestion_hooks.py': ('ingestion-hook',),
                  'followups_hook.py': ('_hook', 'followups'), 'watch_hook.py': ('_hook', 'watch'),
                  'ground_hook.py': ('_hook', 'ground'), 'continuation_hook.py': ('_hook', 'continuation'),
-                 'edit_hook.py': ('_hook', 'edit')}
+                 'edit_hook.py': ('_hook', 'edit'), 'observer_hook.py': ('observer', 'hook')}
 HOSTS = ('claude', 'codex')
-DISPATCHERS = ('hook.sh', 'session_open.sh', 'session_gate.sh', 'ingestion_hook.sh')
+DISPATCHERS = ('hook.sh', 'session_open.sh', 'session_gate.sh', 'ingestion_hook.sh', 'observer_hook.sh')
 
 
 def manifest_commands(value):
@@ -50,6 +50,10 @@ def promised_argv(script, args):
     The flags the shell scripts read themselves are checked here; the positional arguments
     hook.sh forwards are the native command's own contract.
     """
+    if script == 'observer_hook.sh':
+        if args:
+            return None
+        script, args = 'hook.sh', ['observer_hook.py']
     if script == 'session_open.sh':
         if args not in ([], *(['--host', host] for host in HOSTS)):
             return None
@@ -125,7 +129,7 @@ class ShellDispatch(unittest.TestCase):
         self.scripts = self.root / 'plugin' / 'scripts'
         self.scripts.mkdir(parents=True)
         for name in ('hook.sh', 'session_gate.sh', 'native_runtime.sh', 'session_open.sh',
-                     'ingestion_hook.sh'):
+                     'ingestion_hook.sh', 'observer_hook.sh'):
             shutil.copy2(ROOT / 'scripts' / name, self.scripts / name)
         self.trace = self.root / 'native-args.txt'
         binary = self.scripts / 'runtime' / target / 'kpop'
@@ -220,6 +224,21 @@ class ShellDispatch(unittest.TestCase):
 
 
 class Manifests(unittest.TestCase):
+    def test_codex_observer_commands_use_the_named_dispatcher_route(self):
+        # Git for Windows must receive a complete bash -c command even when
+        # PLUGIN_ROOT expands to a path with spaces.
+        for rel in ('adapters/codex/plugin-hooks.json', 'adapters/codex/hooks.json'):
+            hooks = json.loads((ROOT / rel).read_text())['hooks']
+            for event, groups in hooks.items():
+                for group in groups:
+                    for handler in group['hooks']:
+                        command = handler['command']
+                        if 'observer_hook' in command:
+                            with self.subTest(manifest=rel, event=event):
+                                program, *args = command_tokens(command)
+                                self.assertEqual((Path(program).name, args),
+                                                 ('hook.sh', ['observer_hook.py']))
+
     def test_handoff_context_reset_is_registered_without_a_stop_continuation(self):
         for rel in ('hooks/hooks.json', 'adapters/codex/plugin-hooks.json', 'adapters/codex/hooks.json'):
             value = json.loads((ROOT / rel).read_text())
@@ -251,10 +270,14 @@ class Manifests(unittest.TestCase):
                 value = json.loads((ROOT / rel).read_text())
                 if rel.startswith('adapters/codex/'):
                     handlers = [hook for group in value['hooks'].get('Stop', []) for hook in group['hooks']]
-                    self.assertEqual(len(handlers), 1)
-                    self.assertIn('continuation_hook.py', handlers[0]['command'])
-                    self.assertNotIn('session_gate', handlers[0]['command'])
-                    self.assertNotIn('async', handlers[0])
+                    self.assertEqual(len(handlers), 2)
+                    continuation = [h for h in handlers if 'continuation_hook.py' in h['command']]
+                    observer = [h for h in handlers if 'observer_hook.py' in command_tokens(h['command'])[1:]]
+                    self.assertEqual(len(continuation), 1)
+                    self.assertEqual(len(observer), 1)
+                    for handler in handlers:
+                        self.assertNotIn('session_gate', handler['command'])
+                        self.assertNotIn('async', handler)
                 else:
                     self.assertFalse({'Stop', 'stop', 'SessionEnd', 'agentStop'} & set(value['hooks']))
                 self.assertNotIn('asyncRewake', json.dumps(value))

@@ -43,6 +43,19 @@ pub fn resolve_root(record: &Path, selected: Option<&Path>) -> Result<PathBuf> {
     resolve_root_from(record, selected, &std::env::current_dir()?)
 }
 
+pub(crate) fn default_state_root() -> Result<PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .filter(|path| Path::new(path).is_absolute())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|path| PathBuf::from(path).join(".local/state"))
+        })
+        .ok_or_else(|| error("state home is unavailable"))?;
+    Ok(base.join("kpopper/ingestion"))
+}
+
 pub fn resolve_root_from(record: &Path, selected: Option<&Path>, cwd: &Path) -> Result<PathBuf> {
     let record = record.canonicalize()?;
     let root = if let Some(path) = selected {
@@ -52,17 +65,7 @@ pub fn resolve_root_from(record: &Path, selected: Option<&Path>, cwd: &Path) -> 
             cwd.join(path)
         }
     } else {
-        let base = std::env::var_os("XDG_STATE_HOME")
-            .filter(|path| Path::new(path).is_absolute())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .or_else(|| std::env::var_os("USERPROFILE"))
-                    .map(|path| PathBuf::from(path).join(".local/state"))
-            })
-            .ok_or_else(|| error("state home is unavailable"))?;
-        base.join("kpopper/ingestion")
-            .join(crate::identity::sha256(record.to_string_lossy().as_bytes()))
+        default_state_root()?.join(crate::identity::sha256(record.to_string_lossy().as_bytes()))
     };
     let root = crate::source_inventory::absolute(&root)?;
     require(

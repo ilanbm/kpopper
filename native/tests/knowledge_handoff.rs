@@ -359,3 +359,25 @@ fn unavailable_private_state_does_not_block_and_a_later_tool_can_retry() {
     fs::remove_file(link).unwrap();
     assert!(!context(f.hook("PostToolUse", json!({}))).is_empty());
 }
+
+#[test]
+fn enabled_without_per_session_observer_evidence_keeps_primary_guidance() {
+    let f = Fixture::new();
+    let record = f.work.path().join("GROUNDING.yaml");
+    let before = fs::read(&record).unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_kpop"))
+            .current_dir(f.work.path())
+            .env("TMPDIR", f.state.path())
+            .env("XDG_STATE_HOME", f.state.path().join("state"))
+            .args(args).output().unwrap();
+        assert!(out.status.success(), "{} {}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    };
+    run(&["observer", "enable", "--authority-ref", "fixture explicit record maintenance delegation"]);
+    assert!(context(f.hook("PostToolUse", json!({}))).contains("record skill"));
+    // Other hosts have no native observer capture and retain their ordinary obligation.
+    assert!(context(f.host_hook("claude", "PostToolUse", json!({"turn_id":"claude-turn"}))).contains("record skill"));
+    run(&["observer", "disable"]);
+    assert!(context(f.hook("PostToolUse", json!({"turn_id":"after-disable"}))).contains("record skill"));
+    assert_eq!(before, fs::read(record).unwrap());
+}

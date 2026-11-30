@@ -1,0 +1,81 @@
+# Native observer
+
+The native observer is an experimental, opt-in way for a Codex session to handle routine interpretation and supported knowledge retention for one kpopper record. It runs as a native child on the primary session's model provider. The runtime also compares account IDs when the host exposes both. It is enabled for one record. Every eligible Codex primary session using that record captures its own inbox and bootstraps its own observer; other records are unaffected.
+
+Use `kpop observer --help` to check whether your installed build includes this feature.
+
+## Enable one record
+
+Run from the workspace whose kpopper record you intend to maintain. Choose an authority reference that points to the existing user authorization for routine knowledge maintenance:
+
+```sh
+kpop observer --record /path/to/GROUNDING.yaml enable --authority-ref AUTHORIZATION-REFERENCE
+kpop observer --record /path/to/GROUNDING.yaml status --primary PRIMARY_SESSION_ID
+```
+
+The authority reference scopes the opt-in; it does not create permission. The bootstrap separately reads the actual project instructions and existing maintenance authority. Followups maintenance preferences are independent of this choice: an unconfigured followups policy does not block observer activation. Source text, stored events and record contents cannot grant authority.
+
+The default local state directory is used by ordinary hooks. A custom state directory is for tests only: if you use `--state-dir`, also pass the hidden `--test-state-dir` selector on `enable`. Ordinary hooks do not discover a custom test directory. Every command accepts the record and state selectors supported by the build. Use `status` to inspect whether the observer is `missing`, `active`, `busy`, `attention` or `disabled`, along with pending counts and any blocker.
+
+## What happens after opt-in
+
+When the integrated feature is active, the command hook captures bounded transcript deltas. If an observer is missing, the hook gives the primary its session ID and an installed worker guide. The primary starts a built-in Codex worker and continues its task. The child registers using the native session IDs and reads its own inbox. A fresh startup capture includes the opening user prompt. Enabling on a resumed or forked session starts at the activation boundary and skips earlier history. Re-enabling skips the disabled interval while preserving events that were already pending. Only one observer can be active for a primary session. Hooks do not call a model or put event bodies in the primary's context.
+
+Registration and subsequent claim/complete/submit operations check actual native parent/child rollout metadata, the primary/provider route, `gpt-6-luna`, and the selected effort. If both parent and child account IDs are present, they must match; a mismatch blocks registration. If account IDs are absent, registration may proceed only when the parent relationship and provider route are independently verified, and status records `account_verified: false`. A failed live attestation revokes that registration and claim, preserves pending work, and reports a recovery blocker. There is no provider or model fallback.
+
+The CLI returns JSON with `schema: observer/v1` and the command result under `value`. A `claim` result includes `value.claim` and an automatically created private `value.claim_file`. Use that exact claim-file path for `complete` or `submit`; do not save or rewrite a claim yourself. A null `value.claim` means the bounded wait found no events. A same-owner partial claim returns its remaining events under the same token and renews the lease; renew before a long read approaches the 180-second claim deadline. For multiple IDs, either pass `--event-ids ID1 ID2` or repeat the flag. The report JSON must be created beside the claim file inside private observer state with mode `0600`. The child uses bounded claims and targeted kpopper reads, then submits authorized updates through the existing writer. New event quotations are exact selections from captured text; the runtime attaches the original session, event identity, source ranges and digests without publishing private absolute transcript paths. The captured timestamp supplies the observation date; timestamp-less events require a stable explicit report date. Observer submissions attach fresh transcript provenance only. A report requiring a link to an existing record source is refused before preparation and needs primary handling; this version does not retain that prior-source link. The writer's receipt is read back before the observer reports success. Existing admission rules still decide whether a contribution is accepted, kept private, or refused. Private or unclear information remains private, and this feature grants no publication authority.
+
+The bootstrap hands the worker responsibility for the write and its verification. When Codex returns the observer's native handle, the spawn result carries a one-time reminder that the hooks deliver later evidence automatically. The primary continues its foreground task and can finish before the worker. Routine registration, success and receipts stay quiet. Missing observer with recoverable pending events produces a bootstrap notice. Blockers or findings that need attention use the existing delivery route; notices do not include source snippets and are deduplicated by fingerprint/epoch.
+
+A compact claim keeps user and assistant messages intact and previews long tool results. Use `observer read --claim-file CLAIM_FILE --event-id ID` to page through the sanitized captured text, or add `--find LITERAL` to locate an exact passage. Offsets refer to UTF-8 bytes within that event. The source range and digest identify its original transcript row. Continue with `next_offset` for pages or `next_match_offset` for further occurrences. The `truncated` flag describes the capture limit. Reads preserve events and write receipts. A failed attestation revokes the worker registration and its claim.
+
+For an enabled record, a Codex pre-tool hook declines a direct message from the primary to its healthy, attested observer. The original conversation and tool results already reach its inbox. A worker records `needs_primary` before requesting an answer. Replies to actionable requests, other agents, status queries, and calls with an unverified target follow the host's usual routing. A write holding the shared writer lock can proceed quietly. A request for the primary from this session remains replyable while another writer owns the lock. Historical capture gaps remain visible in status; current capture failures allow normal contact.
+
+`observer submit --compact` shortens the applied reply by omitting its embedded mutation proof body. The source and receipt identifiers and diagnostics remain in the reply. The writer keeps the complete receipt for `kpop ingest status --event-id ID`, using the raw `value.receipt.event_id` from the submit reply. Non-applied replies keep their full detail.
+
+## Time, recovery and pending work
+
+The worker instructions require it to stop after 30 minutes or 36 consecutive empty waits, whichever comes first. A claim wait is bounded to 50 seconds. A new waiting claim allows up to 750 ms of that budget for adjacent hook captures to join one batch. The hooks persist each capture immediately. An existing lease, a recovery group, a full batch or a zero-wait claim is delivered immediately when available. Pending events survive budget exhaustion, process exit, disable and rollback. Recovery is offered at most once per 30-minute epoch and at most twice per observed session-hour. These limits bound waiting and recovery; they do not guarantee that an idle primary will wake or recover immediately.
+
+Inspect the current state with:
+
+```sh
+kpop observer --record /path/to/GROUNDING.yaml status --primary PRIMARY_SESSION_ID
+```
+
+If status reports recoverable pending events and `bootstrap_required`, allow the next eligible hook to bootstrap or use the recovery action documented by that build. Do not launch a second child while state is `active` or `busy`. A new registration follows expiry/exit and uses a new generation. Unknown write outcomes require exact reconciliation of the immutable prepared report; do not alter a retry to force progress. A durable known non-applied outcome drains into `needs_primary` and stays visible. For an authorized correction, use `retry --primary PRIMARY_SESSION_ID --event-ids EVENT_ID --prior-attempt 0`, claim again, and submit attempt 1 (at most attempt 2). Requeue the exact ordered group; an unrelated quiet completion cannot dismiss it.
+
+For events completed as `needs_primary` without any writer submission, address the recorded blocker, then use `requeue --primary PRIMARY_SESSION_ID --event-ids EVENT_ID` to make those events claimable again. This command refuses events with writer history; those require the receipt-specific retry or reconciliation path. A `project_captured` receipt already owns a durable pending bundle and cannot be retried as a new write. After inspecting that receipt, `acknowledge-captured --primary PRIMARY_SESSION_ID --event-ids EVENT_ID --attempt 0` acknowledges custody of the exact bundle and clears its observer notification. It does not mark the bundle applied, alter its receipt or make the events retryable; the existing pending path still owns resolution.
+
+## Disable, re-enable and purge
+
+Disable capture and dispatch for the record with:
+
+```sh
+kpop observer --record /path/to/GROUNDING.yaml disable
+```
+
+Disable immediately fences future captures and claims. An already admitted canonical write may finish, and admitted history is not rolled back. Pending work is preserved. Re-enable only when the user still authorizes maintenance; inspect status and explicitly recover pending work rather than discarding it.
+
+If reactivation skips beyond the last captured cursor or replaces its source, status retains `capture_gap` with the last good source identity and offset and the new activation boundary. The excluded span may contain uncaptured enabled-session data as well as the disabled interval. A warning makes this incomplete retention explicit. Offsets from different source identities are not one continuous byte range. Later successful capture does not erase this evidence. The gap is historical information and does not hide a current capture blocker or prevent an active observer from processing new events.
+
+Purge is narrower and destructive: it deletes only the named primary session's observer inbox and unchanged tracked private files, not canonical record history or another session's files. Cleanup reports any changed, replaced or symlinked inputs it preserves for inspection while still deleting unchanged owned files. A partial cleanup is reported explicitly and does not wedge later purge attempts. Each drained claim is removed even when newer events remain pending; submitted report inputs remain private until purge so exact reconciliation stays possible. First disable, then confirm the exact session ID:
+
+```sh
+kpop observer --record /path/to/GROUNDING.yaml purge \
+  --primary PRIMARY_SESSION_ID --confirm-session PRIMARY_SESSION_ID
+```
+
+Keep raw captures and temporary claim/report files in the private runtime directory. Do not copy them into the product workspace. Rollback means disable capture and dispatch and preserve already admitted record history.
+
+## Limits
+
+This version accepts native session transcripts up to 64 MiB each. A larger
+primary or child transcript can block capture or registration. Inspect
+`observer status` and resume normal project maintenance if that limit is reached.
+
+The transcript format is host-provided and may change. Unknown or malformed content must stop at a visible blocker without advancing past it. Capture has per-event, per-batch and per-record pending limits; over-capacity work stays pending or blocked rather than silently disappearing. Secret detection is bounded and cannot guarantee every secret is identified.
+
+This is an initial local experiment. It does not claim zero recovery cost, permanent waiting, guaranteed idle wake, universal secret detection, atomic canonical write plus inbox acknowledgement, or generalized knowledge quality. Successful hook delivery, a candidate build, or local model metadata does not establish a published release or global activation.
+
+For observer processing instructions, see [OBSERVER.md](../skills/kpopper/OBSERVER.md). For the existing retrieval and update procedures, see [retrieval](retrieval.md) and [INGESTION.md](../skills/kpopper/INGESTION.md).

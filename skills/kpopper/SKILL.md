@@ -49,8 +49,9 @@ by the session doing the work:
    it rests on, carries `seen` (what those held when it was written) and `wrong_if` (what would
    make it wrong). A judgment that cannot be wrong is an opinion.
 
-The [record skill](../record/SKILL.md) is where these are written; the
-[shape reference](references/shape.md) shows the file they land in.
+The [record skill](../record/SKILL.md) is where these are written; the [shape reference](references/shape.md) shows the file they land in.
+
+For an explicitly enabled Codex native observer, follow [OBSERVER.md](OBSERVER.md) within the current task’s recording authority.
 
 ## Which skill, when
 
@@ -126,8 +127,7 @@ Each is recognizable while you are doing it. If you catch yourself, stop.
 
 ## What would show this was not worth it
 
-The method promises exactly one measurable thing: **the opening cost of session number N.**
-Today that cost is flat — every session re-reads, re-verifies, and sometimes re-invents. If it
+The method promises exactly one measurable thing: **the opening cost of session number N.** Today that cost is flat — every session re-reads, re-verifies, and sometimes re-invents. If it
 is working, a later session reads only what is marked as moved.
 
 An optional introduction should earn its small cost through useful work; a selected mapping

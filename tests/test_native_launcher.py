@@ -18,7 +18,7 @@ class NativeShellLaunchers(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.plugin = self.root / "plugin with spaces"
         (self.plugin / "scripts/bin").mkdir(parents=True)
-        for name in ("native_runtime.sh", "hook.sh", "session_open.sh", "session_gate.sh", "ingestion_hook.sh"):
+        for name in ("native_runtime.sh", "hook.sh", "session_open.sh", "session_gate.sh", "ingestion_hook.sh", "observer_hook.sh"):
             shutil.copy2(ROOT / "scripts" / name, self.plugin / "scripts" / name)
         for name in ("kpop", "kpopper"):
             shutil.copy2(ROOT / "scripts/bin" / name, self.plugin / "scripts/bin" / name)
@@ -93,6 +93,7 @@ class NativeShellLaunchers(unittest.TestCase):
             ("session_gate.sh", ("--host", "claude", "--context", "UserPromptSubmit"),
              "<session-context>\n<--event>\n<UserPromptSubmit>\n<--host>\n<claude>"),
             ("ingestion_hook.sh", ("codex", "start"), "<ingestion-hook>\n<codex>\n<start>"),
+            ("observer_hook.sh", (), "<observer>\n<hook>"),
             ("hook.sh", ("ground_hook.py", "codex", "prompt"), "<_hook>\n<ground>\n<codex>\n<prompt>"),
             ("hook.sh", ("edit_hook.py", "claude"), "<_hook>\n<edit>\n<claude>"),
             ("hook.sh", ("watch_hook.py", "claude", "wait"), "<_hook>\n<watch>\n<claude>\n<wait>"),
