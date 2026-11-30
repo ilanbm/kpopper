@@ -1,13 +1,14 @@
 # Changelog
 
-## 0.19.2 — 2026-11-30
+## Unreleased
 
 ### Experimental
 
 - Codex sessions can delegate routine knowledge retention to a native worker while
   the primary continues its task. Opt in for a specific record with
   `kpop observer enable --authority-ref AUTHORIZATION-REFERENCE`. The worker
-  submits through the existing writer and keeps unresolved events available for review.
+  receives new evidence from hooks, verifies its writes, and requests the primary’s
+  attention when a decision is needed. Unresolved events remain available for review.
 
 ## 0.19.2 — 2026-11-30
 
