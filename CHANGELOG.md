@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.20.0 — 2026-12-04
 
 ### Experimental
 
@@ -12,6 +12,13 @@
 
 - On Windows, the observer continues reading when Codex appends to the session
   transcript. Observer status reads `busy` while another writer holds the record lock.
+
+### Included changes
+
+- Make observer lock and path tests portable (#337)
+- Preserve observer transcript identity and writer contention on Windows (#336)
+- Start the native observer by default in Codex projects (#335)
+- Delegate opt-in knowledge retention to a native Codex observer (#333)
 
 ## 0.19.2 — 2026-11-30
 
