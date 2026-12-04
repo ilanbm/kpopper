@@ -1172,8 +1172,8 @@ mod tests {
         let hash = "a".repeat(64);
         let path = dir.path().join(format!("attestation-primary-{hash}.json"));
         let binding = serde_json::json!({
-            "primary_rollout":"/codex/sessions/parent.jsonl",
-            "observer_rollout":"/codex/sessions/child.jsonl",
+            "primary_rollout": dir.path().join("sessions").join("parent.jsonl"),
+            "observer_rollout": dir.path().join("sessions").join("child.jsonl"),
             "metadata_sha256": "b".repeat(64),
             "registration_sha256": hash
         });
@@ -1192,8 +1192,8 @@ mod tests {
         let hash = "c".repeat(64);
         let path = dir.path().join(format!("attestation-primary-{hash}.json"));
         let binding = serde_json::json!({
-            "primary_rollout":"/codex/sessions/parent.jsonl",
-            "observer_rollout":"/codex/sessions/child.jsonl",
+            "primary_rollout": dir.path().join("sessions").join("parent.jsonl"),
+            "observer_rollout": dir.path().join("sessions").join("child.jsonl"),
             "metadata_sha256": "d".repeat(64),
             "registration_sha256": hash
         });
