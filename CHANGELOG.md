@@ -10,6 +10,9 @@
   Use `kpop observer disable` to opt out for a record. Existing opt-outs are
   honored. [Observer settings and session authority](docs/native-observer.md)
 
+- On Windows, the observer continues reading when Codex appends to the session
+  transcript. Observer status reads `busy` while another writer holds the record lock.
+
 ## 0.19.2 — 2026-11-30
 
 ### Fixed

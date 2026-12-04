@@ -65,6 +65,31 @@ fn captures_visible_messages_once_and_retries_an_incomplete_tail() {
     assert_ne!(first.events[0].id, second.events[0].id);
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+fn a_replacement_with_the_same_contents_and_mtime_cannot_resume_a_cursor() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("transcript.jsonl");
+    write_rows(&path, &[root("primary"), message("user", "first row")]);
+    let first = observer_capture::parse(&path, "primary", None).unwrap();
+
+    let replacement = dir.path().join("replacement.jsonl");
+    fs::copy(&path, &replacement).unwrap();
+    let modified = path.metadata().unwrap().modified().unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&replacement)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    fs::rename(&path, dir.path().join("previous.jsonl")).unwrap();
+    fs::rename(replacement, &path).unwrap();
+
+    assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+    let error = observer_capture::parse(&path, "primary", Some(&first.cursor)).unwrap_err();
+    assert!(error.0.contains("transcript source path or identity changed"));
+}
+
 #[test]
 fn accepts_known_codex_metadata_and_captures_local_shell_output() {
     let dir = tempdir().unwrap();

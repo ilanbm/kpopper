@@ -58,7 +58,12 @@ impl WriterLock {
         private_mode(path, 0o600)?;
         match file.try_lock_exclusive() {
             Ok(()) => Ok(Some(Self(file))),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
+            {
+                Ok(None)
+            }
             Err(e) => Err(e.into()),
         }
     }
