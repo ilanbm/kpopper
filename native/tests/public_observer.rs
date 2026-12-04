@@ -832,9 +832,11 @@ fn passive_lifecycle_capture_does_not_consume_bootstrap_notice() {
     let passive = f.run(&["hook"], Some(payload("PostCompact")), true);
     assert!(passive.is_null());
     let active = f.run(&["hook"], Some(payload("UserPromptSubmit")), true);
-    assert!(active.to_string().contains("bootstrap or recover"), "{active}");
-    assert!(active.to_string().contains("canonical running kpop executable"), "{active}");
-    assert!(active.to_string().contains(env!("CARGO_BIN_EXE_kpop")), "{active}");
+    let message = active["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(message.contains("bootstrap or recover"), "{message}");
+    let executable = fs::canonicalize(env!("CARGO_BIN_EXE_kpop")).unwrap();
+    let expected = format!("canonical running kpop executable {:?}", executable.to_string_lossy());
+    assert!(message.contains(&expected), "{message}");
 }
 
 #[test]
