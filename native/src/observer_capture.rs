@@ -70,47 +70,56 @@ fn canonical_transcript(
         fs::symlink_metadata(path).map_err(|e| err(format!("transcript metadata changed: {e}")))?;
     if after_path != canonical
         || after.file_type().is_symlink()
-        || !same_file(&opened, &after)?
-        || !same_file(&opened, &after_read)?
         || after_read.len() > MAX_SOURCE_BYTES
         || (header_only && after_read.len() < bytes.len() as u64)
         || (!header_only && after_read.len() != bytes.len() as u64)
     {
         return Err(err("transcript path was replaced while reading"));
     }
-    let identity = path_identity(&canonical, &opened);
+    let identity = checked_path_identity(&canonical, &file, &opened, &after)?;
     Ok((canonical, file, bytes, identity))
 }
 
-fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> Result<bool> {
+fn checked_path_identity(
+    path: &Path,
+    _file: &File,
+    _opened: &fs::Metadata,
+    _named: &fs::Metadata,
+) -> Result<String> {
     #[cfg(unix)]
-    {
+    let (opened, named) = {
         use std::os::unix::fs::MetadataExt;
-        Ok(a.dev() == b.dev() && a.ino() == b.ino())
-    }
-    #[cfg(not(unix))]
+        ((_opened.dev(), _opened.ino()), (_named.dev(), _named.ino()))
+    };
+    #[cfg(windows)]
+    let (opened, named) = {
+        let handle_id = fs_id::FileID::new(_file)?;
+        let path_id = fs_id::FileID::new(path)?;
+        let key = |id: fs_id::FileID| (id.storage_id(), id.internal_file_id());
+        (key(handle_id), key(path_id))
+    };
+    #[cfg(any(unix, windows))]
     {
-        Ok(a.len() == b.len() && a.modified().ok() == b.modified().ok())
+        if opened != named {
+            return Err(err("transcript path was replaced while reading"));
+        }
+        let (volume, index) = opened;
+        Ok(digest(format!("{}\0{volume}\0{index}", path.display()).as_bytes()))
     }
-}
-
-fn path_identity(path: &Path, metadata: &fs::Metadata) -> String {
-    #[cfg(unix)]
+    #[cfg(not(any(unix, windows)))]
     {
-        use std::os::unix::fs::MetadataExt;
-        digest(format!("{}\0{}\0{}", path.display(), metadata.dev(), metadata.ino()).as_bytes())
-    }
-    #[cfg(not(unix))]
-    {
-        digest(
+        if _opened.len() != _named.len() || _opened.modified().ok() != _named.modified().ok() {
+            return Err(err("transcript path was replaced while reading"));
+        }
+        Ok(digest(
             format!(
                 "{}\0{}\0{:?}",
                 path.display(),
-                metadata.len(),
-                metadata.modified().ok()
+                _opened.len(),
+                _opened.modified().ok()
             )
             .as_bytes(),
-        )
+        ))
     }
 }
 
