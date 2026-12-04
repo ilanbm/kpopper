@@ -330,18 +330,12 @@ fn writer_lock_makes_registration_and_purge_report_busy() {
     let (_temp, _record, s) = store();
     enabled_store(&s);
     register(&s, "primary1", "observer1");
-    let path = s.path.clone();
-    let lock = thread::spawn(move || {
-        let f = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path.parent().unwrap().join("writer.lock"))
-            .unwrap();
-        use fs2::FileExt;
-        f.lock_exclusive().unwrap();
-        thread::sleep(Duration::from_millis(700));
-    });
-    thread::sleep(Duration::from_millis(40));
+    let writer = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(s.path.with_file_name("writer.lock"))
+        .unwrap();
+    fs2::FileExt::lock_exclusive(&writer).unwrap();
     let st = s
         .register(
             "primary1",
@@ -358,8 +352,12 @@ fn writer_lock_makes_registration_and_purge_report_busy() {
         .unwrap_err();
     assert_eq!(st.0, "observer_writer_busy");
     s.disable().unwrap();
-    assert!(s.purge("primary1", "primary1").is_err());
-    lock.join().unwrap();
+    assert_eq!(
+        s.purge("primary1", "primary1").unwrap_err().0,
+        "observer_writer_busy"
+    );
+    drop(writer);
+    s.purge("primary1", "primary1").unwrap();
 }
 
 #[test]
