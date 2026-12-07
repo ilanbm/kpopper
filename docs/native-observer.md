@@ -38,6 +38,15 @@ For an enabled record, a Codex pre-tool hook declines a direct message from the 
 
 `observer submit --compact` shortens the applied reply by omitting its embedded mutation proof body. The source and receipt identifiers and diagnostics remain in the reply. The writer keeps the complete receipt for `kpop ingest status --event-id ID`, using the raw `value.receipt.event_id` from the submit reply. Non-applied replies keep their full detail.
 
+The Codex dispatcher leaves routine receipts with the registered Observer.
+Set `KPOPPER_FOREGROUND_FALLBACK=0` to suppress automatic foreground publication
+hints during a rollout. Explicit reads and writes retain their own authority.
+A competing explicit write can wait up to five seconds for the Observer writer.
+If the writer is busy, check the original event receipt before retrying.
+Publication rechecks the active claim under a final fence shared with record
+opt-out, after the expensive preparation step. An uncertain result stays
+recoverable through the original submission.
+
 ## Time, recovery and pending work
 
 The worker instructions require it to stop after 30 minutes or 36 consecutive empty waits, whichever comes first. A claim wait is bounded to 50 seconds. A new waiting claim allows up to 750 ms of that budget for adjacent hook captures to join one batch. The hooks persist each capture immediately. An existing lease, a recovery group, a full batch or a zero-wait claim is delivered immediately when available. Pending events survive budget exhaustion, process exit, disable and rollback. Recovery is offered at most once per 30-minute epoch and at most twice per observed session-hour. These limits bound waiting and recovery; they do not guarantee that an idle primary will wake or recover immediately.

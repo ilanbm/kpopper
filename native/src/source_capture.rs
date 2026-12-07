@@ -595,6 +595,81 @@ impl<T> CapturedSource<T> {
         )
     }
 }
+/// Serializable change hints for previously evaluated ordinary followups. Raw source
+/// bytes are never written here. All actual knowledge reads still capture and verify.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct HookInputs {
+    route: String,
+    events: Vec<(String, PathBuf, Observation)>,
+    members: Vec<PathBuf>,
+}
+
+fn hook_route(route: &Routing) -> Option<String> {
+    if route.pending.is_some() {
+        return None;
+    }
+    let hash = route.config_bytes.as_deref().map(crate::identity::sha256);
+    Some(crate::identity::sha256(
+        &serde_json::to_vec(&serde_json::json!([
+            route.root,
+            route.record,
+            route.selected,
+            hash,
+            route.config.digest().ok()?,
+            std::env::var_os("KPOPPER_NATIVE_RESOURCES"),
+            env!("CARGO_PKG_VERSION")
+        ]))
+        .ok()?,
+    ))
+}
+
+impl<T> CapturedSource<T> {
+    pub(crate) fn hook_inputs(&self) -> Option<HookInputs> {
+        if self.document.history.is_some() || self.document.node_history.is_some() {
+            return None;
+        }
+        let mut members = self.document.members.clone();
+        members.extend(self.routing.selected.iter().cloned());
+        Some(HookInputs {
+            route: hook_route(&self.routing)?,
+            events: self
+                .inventory
+                .events
+                .iter()
+                .map(|((kind, path), v)| (kind.clone(), path.clone(), v.clone()))
+                .collect(),
+            members,
+        })
+    }
+}
+impl HookInputs {
+    pub(crate) fn include(&mut self, inventory: &Inventory) {
+        self.events.extend(
+            inventory
+                .events
+                .iter()
+                .map(|((kind, path), value)| (kind.clone(), path.clone(), value.clone())),
+        );
+    }
+
+    pub(crate) fn current(&self, record: &Path, cwd: &Path) -> bool {
+        let current = || -> Result<bool> {
+            let route = observation(&[record.to_path_buf()], cwd, ReadMode::Live)?;
+            if hook_route(&route).as_ref() != Some(&self.route) {
+                return Ok(false);
+            }
+            let mut inputs = Inventory::default();
+            for (kind, path, value) in &self.events {
+                inputs.event(kind, path, value.clone())?;
+            }
+            inputs.verify()?;
+            crate::history_transaction_fs::check_member_journals(&self.members)?;
+            Ok(true)
+        };
+        current().unwrap_or(false)
+    }
+}
+
 pub type OrdinaryCapture = CapturedSource<crate::ordinary_value::Value>;
 impl CapturedSource<V> {
     pub fn source(&self) -> &crate::history_yaml::OrdinaryValue {

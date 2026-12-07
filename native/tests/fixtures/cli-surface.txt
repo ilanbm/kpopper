@@ -90,6 +90,7 @@ kpop ingest capture --file= --no-start --notify-task= --record= --state-dir=
 kpop ingest complete-delivery --claim-token= --outcome= --record= --state-dir=
 kpop ingest pending --include-handled --record= --state-dir=
 kpop ingest process --event-id= --max-events= --record= --state-dir=
+kpop ingest receipt --acknowledge --epoch= --record= --state-dir=
 kpop ingest status --event-id= --record= --state-dir=
 kpop ingest wait-delivery --record= --state-dir= --timeout=
 kpop ingestion-hook --record= --state-dir= --wait-seconds=

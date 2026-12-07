@@ -1,6 +1,6 @@
 ---
 name: kpopper
-description: "The kpopper method: a knowledge record (GROUNDING.yaml) for work that gets revisited - what is known, where each piece came from, and what would make each conclusion wrong. Use when asked what kpopper is or how to keep a record, when choosing which kpopper skill fits a moment, or when no narrower one does. The occasions have their own skills: ground (retrieve through the bounded reader, never by loading the YAML into an agent), record (write what the work found), map (map existing materials), annotated-doc (a standalone HTML document with evidence), hub (the record's visual home), consolidate (hypotheses and merges), watch (background checks)."
+description: "Use when asked how kpopper keeps sourced project knowledge, how to start a record, or which kpopper skill to use. The method records each claim, its evidence and what would change it."
 ---
 
 # kpopper
@@ -57,7 +57,7 @@ In an authorized Codex primary session, the observer bootstrap asks you to spawn
 
 | the moment | skill (Claude Code · Codex) |
 |---|---|
-| before answering about the project's state, a number, a date, a decision or a source; before changing a value the record may hold; when the opener or a grounding line names entries | [ground](../ground/SKILL.md) · `/kpopper:ground` · `$ground` |
+| when an answer depends on a stored project fact, decision or source, or before changing a recorded value | [ground](../ground/SKILL.md) · `/kpopper:ground` · `$ground` |
 | something worth keeping exists: a fact from a source, a rule, a decision, a measurement, a correction, an open question - and before finishing a session that produced any | [record](../record/SKILL.md) · `/kpopper:record` · `$record` |
 | the user asks to map or investigate what already exists, or a workspace with no record needs the one-time starting offer | [map](../map/SKILL.md) · `/kpopper:map` · `$map` |
 | Annotated Documents is explicitly requested or refreshed | [annotated-doc](../annotated-doc/SKILL.md) · `/kpopper:annotated-doc` · `$annotated-doc` |
@@ -67,9 +67,9 @@ In an authorized Codex primary session, the observer bootstrap asks you to spawn
 
 Compatibility names: [page](../page/SKILL.md) forwards to hub; [document](../document/SKILL.md) forwards to annotated-doc.
 
-The plugin's hooks open every session with the record's head and what needs a person, and name
-the skill for the next move in that host's own syntax. What they never carry is a value: values
-are pulled by subject when the work asks. The long-form of the method - when structure is added,
+Codex opens with the checked reader's command. Read the relevant subject when a task
+depends on stored knowledge. Other hosts may also include the record's head and matters
+that need a person. The long-form of the method - when structure is added,
 what a view is, how the shape changes, where the reader lives - is in
 [references/method.md](references/method.md); the record's shape in
 [references/shape.md](references/shape.md); what makes a falsifier honest in

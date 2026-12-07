@@ -12,7 +12,7 @@ import unittest
 from tests.test_native_distribution import host_target
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFESTS = ('hooks/hooks.json', 'adapters/codex/plugin-hooks.json',
+MANIFESTS = ('hooks/hooks.json', 'adapters/codex/plugin-hooks.json', 'adapters/codex/compat-plugin-hooks.json',
              'adapters/codex/hooks.json', 'adapters/copilot/vscode/hooks.json',
              'adapters/cursor/hooks.json', 'adapters/gemini/hooks/hooks.json',
              'adapters/windsurf/hooks.json')
@@ -23,7 +23,7 @@ ROOTS = {'$CLAUDE_PLUGIN_ROOT': '.', '$PLUGIN_ROOT': '.', '${extensionPath}': 'a
 SCRIPT_PATH = re.compile(r'(\$CLAUDE_PLUGIN_ROOT|\$PLUGIN_ROOT|\$\{extensionPath\}|\.cursor'
                          r'|/absolute/path/to/kpopper|\.\.)/([^"\'\s]+)')
 # The argv scripts/hook.sh promises the native command for each script name it accepts.
-NATIVE_ROUTES = {'session_start.py': ('session-start',), 'ingestion_hooks.py': ('ingestion-hook',),
+NATIVE_ROUTES = {'codex-event': ('_codex-event',), 'session_start.py': ('session-start',), 'ingestion_hooks.py': ('ingestion-hook',),
                  'followups_hook.py': ('_hook', 'followups'), 'watch_hook.py': ('_hook', 'watch'),
                  'ground_hook.py': ('_hook', 'ground'), 'continuation_hook.py': ('_hook', 'continuation'),
                  'edit_hook.py': ('_hook', 'edit'), 'observer_hook.py': ('observer', 'hook')}
@@ -128,7 +128,7 @@ class ShellDispatch(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.scripts = self.root / 'plugin' / 'scripts'
         self.scripts.mkdir(parents=True)
-        for name in ('hook.sh', 'session_gate.sh', 'native_runtime.sh', 'session_open.sh',
+        for name in ('hook.sh', 'session_gate.sh', 'native_runtime.sh', 'native_path.sh', 'session_open.sh',
                      'ingestion_hook.sh', 'observer_hook.sh'):
             shutil.copy2(ROOT / 'scripts' / name, self.scripts / name)
         self.trace = self.root / 'native-args.txt'
@@ -224,40 +224,40 @@ class ShellDispatch(unittest.TestCase):
 
 
 class Manifests(unittest.TestCase):
-    def test_codex_observer_commands_use_the_named_dispatcher_route(self):
-        # Git for Windows must receive a complete bash -c command even when
-        # PLUGIN_ROOT expands to a path with spaces.
+    def test_codex_registers_one_bounded_native_dispatcher_per_event(self):
+        events = {'SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop',
+                  'PreCompact', 'PostCompact', 'Interrupt', 'SessionEnd'}
+        for rel in ('adapters/codex/plugin-hooks.json', 'adapters/codex/hooks.json'):
+            manifest = json.loads((ROOT / rel).read_text())['hooks']
+            self.assertEqual(set(manifest), events)
+            for event, groups in manifest.items():
+                with self.subTest(manifest=rel, event=event):
+                    handlers = [h for group in groups for h in group['hooks']]
+                    self.assertEqual(len(handlers), 1)
+                    handler = handlers[0]
+                    self.assertFalse(handler.get('async', False))
+                    self.assertLessEqual(handler['timeout'], 3)
+                    program, *args = command_tokens(handler['command'])
+                    self.assertEqual((Path(program).name, args), ('hook.sh', ['codex-event', event]))
+
+    def test_codex_message_guard_is_scoped_and_checked_frames_fit(self):
         for rel in ('adapters/codex/plugin-hooks.json', 'adapters/codex/hooks.json'):
             hooks = json.loads((ROOT / rel).read_text())['hooks']
-            for event, groups in hooks.items():
-                for group in groups:
-                    for handler in group['hooks']:
-                        command = handler['command']
-                        if 'observer_hook' in command:
-                            with self.subTest(manifest=rel, event=event):
-                                program, *args = command_tokens(command)
-                                self.assertEqual((Path(program).name, args),
-                                                 ('hook.sh', ['observer_hook.py']))
+            matcher = re.compile(hooks['PreToolUse'][0]['matcher'])
+            for name in ('collaborationsend_message', 'collaboration.send_message', 'send_message'):
+                self.assertIsNotNone(matcher.fullmatch(name))
+            self.assertIsNone(matcher.search('list_agents'))
+            self.assertEqual(hooks['SessionStart'][0]['hooks'][0]['additionalContextLimit'], 1800)
+            for event in ('UserPromptSubmit', 'PostToolUse'):
+                self.assertEqual(hooks[event][0]['hooks'][0]['additionalContextLimit'], 0)
 
-    def test_handoff_context_reset_is_registered_without_a_stop_continuation(self):
-        for rel in ('hooks/hooks.json', 'adapters/codex/plugin-hooks.json', 'adapters/codex/hooks.json'):
-            value = json.loads((ROOT / rel).read_text())
-            events = ['SessionStart'] + (['PostCompact'] if rel.startswith('adapters/codex/') else [])
-            for event in events:
-                with self.subTest(rel=rel, event=event):
-                    handlers = [h for group in value['hooks'][event] for h in group['hooks'] if 'session_gate.sh' in h['command']]
-                    self.assertEqual(len(handlers), 1)
-                    self.assertIn('--context ' + event, handlers[0]['command'])
-                    self.assertFalse(handlers[0].get('async', False))
-
-    def test_claude_and_codex_deliver_handoff_during_the_active_turn(self):
-        for rel in ('hooks/hooks.json', 'adapters/codex/plugin-hooks.json', 'adapters/codex/hooks.json'):
-            with self.subTest(rel=rel):
-                value = json.loads((ROOT / rel).read_text())
-                commands = [hook['command'] for group in value['hooks']['PostToolUse'] for hook in group['hooks']]
-                matches = [command for command in commands if 'session_gate.sh' in command]
-                self.assertEqual(len(matches), 1)
-                self.assertIn('--context PostToolUse', matches[0])
+    def test_claude_keeps_its_context_handoff(self):
+        hooks = json.loads((ROOT / 'hooks/hooks.json').read_text())['hooks']
+        for event in ('SessionStart', 'PostToolUse'):
+            commands = [h['command'] for group in hooks[event] for h in group['hooks']]
+            matches = [cmd for cmd in commands if 'session_gate.sh' in cmd]
+            self.assertEqual(len(matches), 1)
+            self.assertIn('--context ' + event, matches[0])
 
     def test_every_script_a_manifest_names_exists(self):
         for rel in MANIFESTS:
@@ -268,16 +268,16 @@ class Manifests(unittest.TestCase):
         for rel in MANIFESTS:
             with self.subTest(rel=rel):
                 value = json.loads((ROOT / rel).read_text())
-                if rel.startswith('adapters/codex/'):
-                    handlers = [hook for group in value['hooks'].get('Stop', []) for hook in group['hooks']]
+                if rel.endswith('compat-plugin-hooks.json'):
+                    handlers = [hook for group in value['hooks']['Stop'] for hook in group['hooks']]
                     self.assertEqual(len(handlers), 2)
-                    continuation = [h for h in handlers if 'continuation_hook.py' in h['command']]
-                    observer = [h for h in handlers if 'observer_hook.py' in command_tokens(h['command'])[1:]]
-                    self.assertEqual(len(continuation), 1)
-                    self.assertEqual(len(observer), 1)
-                    for handler in handlers:
-                        self.assertNotIn('session_gate', handler['command'])
-                        self.assertNotIn('async', handler)
+                    self.assertEqual({command_tokens(hook['command'])[1] for hook in handlers},
+                                     {'continuation_hook.py', 'observer_hook.py'})
+                elif rel.startswith('adapters/codex/'):
+                    handlers = [hook for group in value['hooks'].get('Stop', []) for hook in group['hooks']]
+                    self.assertEqual(len(handlers), 1)
+                    self.assertEqual(command_tokens(handlers[0]['command'])[1:], ['codex-event', 'Stop'])
+                    self.assertNotIn('async', handlers[0])
                 else:
                     self.assertFalse({'Stop', 'stop', 'SessionEnd', 'agentStop'} & set(value['hooks']))
                 self.assertNotIn('asyncRewake', json.dumps(value))

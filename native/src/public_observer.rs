@@ -207,7 +207,7 @@ fn submit_reply(mut completion: C::Completion, compact: bool) -> Result<Value> {
     Ok(serde_json::to_value(completion)?)
 }
 fn selected_record(options: &CommandOptions, cwd: &Path) -> Result<PathBuf> {
-    Ok(crate::ingestion_orchestration::selected_record(options.record.as_deref(), cwd)?.0)
+    crate::ingestion_orchestration::inbox_record(options.record.as_deref(), cwd)
 }
 
 fn diagnostic_status(options: &CommandOptions, cwd: &Path, primary: &str) -> Result<Value> {
@@ -565,6 +565,64 @@ fn validate_submission(
     Ok((event_ids, report))
 }
 
+fn apply_observer_report(
+    store: &Store,
+    cwd: &Path,
+    claim: &C::Claim,
+    options: &CommandOptions,
+    payload: &Value,
+) -> Result<Value> {
+    let bytes = serde_json::to_vec(payload)?;
+    let opts = crate::public_update::Options {
+        file: "-".into(),
+        record: Some(store.record.clone()),
+        state_dir: options.state_dir.clone(),
+    };
+    let mut fence = None;
+    let mut checkpoint = |phase: &str| -> Result<()> {
+        match phase {
+            "will_publish" | "prepared" => {
+                if fence.is_none() {
+                    let registration = store
+                        .status(&claim.primary_id)?
+                        .registration
+                        .filter(|r| r.observer_id == claim.observer_id)
+                        .ok_or_else(|| {
+                            Error("observer registration changed before publication".into())
+                        })?;
+                    inspect_live_attestation(
+                        store,
+                        cwd,
+                        &claim.primary_id,
+                        &claim.observer_id,
+                        &registration,
+                    )?;
+                    let guard = store.publication_fence()?;
+                    fence = Some((guard, std::time::Instant::now()));
+                }
+                C::check(
+                    selected_record(options, cwd)? == store.record,
+                    "observer record destination changed",
+                )?;
+                store.validate_claim_input(claim)?;
+                if fence
+                    .as_ref()
+                    .is_some_and(|(_, start)| start.elapsed() >= std::time::Duration::from_secs(5))
+                {
+                    return Err(Error("observer final publication deadline elapsed; reconcile the original attempt".into()));
+                }
+            }
+            "committed" | "advanced_captured" | "recovered" => {
+                fence.take();
+            }
+            _ => (),
+        }
+        Ok(())
+    };
+    let output = crate::public_update::run_guarded(&opts, cwd, Some(&bytes), &mut checkpoint)?;
+    Ok(serde_json::from_str(&output.text)?)
+}
+
 fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result<Output> {
     let value = match &options.command {
         Command::Enable(a) => {
@@ -718,16 +776,7 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
                 &ids,
                 attempt,
                 &json!({"report":report,"selections":envelope["selections"]}),
-                |payload| {
-                    let bytes = serde_json::to_vec(payload)?;
-                    let opts = crate::public_update::Options {
-                        file: "-".into(),
-                        record: options.record.clone(),
-                        state_dir: options.state_dir.clone(),
-                    };
-                    let out = crate::public_update::run(&opts, cwd, Some(&bytes))?;
-                    serde_json::from_str(&out.text).map_err(Into::into)
-                },
+                |payload| apply_observer_report(&s, cwd, &claim, options, payload),
             )?;
             if s.claim_drained(&claim)? {
                 crate::observer_private_files::cleanup_claim(
@@ -789,6 +838,14 @@ pub fn dispatch(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> O
 
 /// Root-only hook entry point. Agent payloads are rejected before transcript path access.
 pub fn hook(payload: &Value, cwd: &Path) -> Output {
+    hook_impl(payload, cwd, None)
+}
+
+pub(crate) fn dispatcher_hook(payload: &Value, cwd: &Path, record: &Path) -> Output {
+    hook_impl(payload, cwd, Some(record))
+}
+
+fn hook_impl(payload: &Value, cwd: &Path, bound_record: Option<&Path>) -> Output {
     let silent = || Output {
         stdout: String::new(),
         stderr: String::new(),
@@ -815,7 +872,7 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
         .unwrap_or("SessionStart");
     let active_event = matches!(hook_event, "SessionStart" | "UserPromptSubmit" | "PostToolUse");
     if hook_event == "PreToolUse" {
-        return if healthy_observer_message(payload, cwd, primary).unwrap_or(false) {
+        return if healthy_observer_message(payload, cwd, primary, bound_record).unwrap_or(false) {
             Output {
                 stdout: format!("{}\n", json!({"hookSpecificOutput":{
                     "hookEventName":"PreToolUse", "permissionDecision":"deny",
@@ -836,13 +893,16 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
         .filter(|s| !s.is_empty())
         .map(Path::new);
     let selected = if active_event {
-        inbox_for_primary(cwd, path, primary, fresh_start)
+        inbox_for_primary(cwd, path, primary, fresh_start, bound_record)
     } else {
         Store::for_workspace_hook(cwd)
     };
     let Ok(Some(store)) = selected else {
         return silent();
     };
+    if bound_record.is_some_and(|path| path.canonicalize().as_ref().ok() != Some(&store.record)) {
+        return silent();
+    }
     let Ok(status) = store.status(primary) else {
         return silent();
     };
@@ -1046,7 +1106,9 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
                 .and_then(|path| path.canonicalize().ok().or(Some(path)))
                 .map(|path| path.display().to_string())
                 .unwrap_or_else(|| "the running kpop executable path".into());
-            let mut message = format!(
+            let mut message = if bound_record.is_some() {
+                format!("For authorized maintenance, call the native spawn_agent tool once now: task_name=observer, agent_type=worker, model=gpt-6-luna, reasoning_effort=high, fork_turns=none. In its message give primary {primary}, workspace, authority reference and scope since bootstrap, executable {executable:?} and guide {guide:?}. Use the same provider. The worker must register, capture and verify. Continue the foreground task after spawn. If unavailable, follow existing authority in the primary.")
+            } else { format!(
                 "Codex delegates knowledge maintenance to a native observer by default. \
                  If the current user or project instructions do not authorize maintenance, continue the task without starting a worker. \
                  When authorized, give the worker the specific instruction to pass with --authority-ref and whether it covers this session since bootstrap. \
@@ -1058,7 +1120,7 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
                  This single spawn completes your handoff. Hooks automatically deliver this turn and later tool output. \
                  The worker owns writing and cited verification. Answer the foreground task as soon as it is ready. \
                  Leave all subsequent contact to the worker unless the user requests observer status or an actionable issue reaches you."
-            );
+            ) };
             if let Some(attention) = attention_message(&status) {
                 message.push(' ');
                 message.push_str(attention);
@@ -1111,10 +1173,14 @@ fn inbox_for_primary(
     transcript: Option<&Path>,
     primary: &str,
     fresh: bool,
+    bound_record: Option<&Path>,
 ) -> Result<Option<Store>> {
     let Some(record) = Store::workspace_record(cwd)? else {
         return Ok(None);
     };
+    if let Some(bound) = bound_record {
+        C::check(record.canonicalize()? == bound.canonicalize()?, "observer record binding changed")?;
+    }
     if let Some(store) = Store::existing(&record, None, cwd)? {
         return Ok(Some(store));
     }
@@ -1240,7 +1306,7 @@ fn is_observer_spawn(payload: &Value) -> bool {
 /// Only a direct parent message to its currently attested, healthy worker is
 /// redundant. Unfiltered lists, peer agents, replies to blockers, child-origin
 /// calls and ambiguous or expired bindings retain the host's normal behavior.
-fn healthy_observer_message(payload: &Value, cwd: &Path, primary: &str) -> Result<bool> {
+fn healthy_observer_message(payload: &Value, cwd: &Path, primary: &str, bound_record: Option<&Path>) -> Result<bool> {
     if !matches!(
         payload["tool_name"].as_str(),
         Some("send_message" | "collaboration.send_message" | "collaborationsend_message")
@@ -1249,6 +1315,9 @@ fn healthy_observer_message(payload: &Value, cwd: &Path, primary: &str) -> Resul
     }
     let Some(target) = payload["tool_input"]["target"].as_str() else { return Ok(false) };
     let Some(store) = Store::for_workspace_hook(cwd)? else { return Ok(false) };
+    if bound_record.is_some_and(|path| path.canonicalize().as_ref().ok() != Some(&store.record)) {
+        return Ok(false);
+    }
     let Some(registration) = store.routine_message_recipient(primary)? else { return Ok(false) };
     let by_name = matches!(target, "observer" | "/root/observer");
     if !by_name && target != registration.observer_id {

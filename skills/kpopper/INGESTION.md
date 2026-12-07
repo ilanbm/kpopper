@@ -267,7 +267,7 @@ other unrelated files. Normal operation resolves the same record as `kpop where`
 |---|---|---|
 | Claude Code | Background findings return through a hook | Results use regular async `additionalContext` with exit 0; hooks never wake an idle session |
 | Codex with native delivery jobs | The native worker sends important findings to the originating task | The same host messaging tool starts a follow-up turn; quiet jobs send no message |
-| Codex with ordinary hooks | Background context enters the next available model request | Async hooks queue context until the next user turn; they do not start a new turn |
+| Codex with ordinary hooks | A prompt or tool boundary offers pending notice IDs | The durable inbox retains the notices until an eligible boundary or explicit read. |
 
 When a client closes, the worker and durable outbox remain separate from the delivery hook. On
 startup/resume, ready unresolved findings are offered again. Hooks only read and deliver results:

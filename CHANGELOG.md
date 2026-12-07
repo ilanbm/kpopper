@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Codex invokes one native dispatcher at each of nine lifecycle events. The
+  opening supplies a bounded checked-reader handle. Stored decisions and broad
+  views can be read on demand.
+- Pending ingestion notices are offered at prompt and tool boundaries. An
+  explicit per-recipient receipt can confirm notice IDs across compaction.
+
 ## 0.20.0 — 2026-12-04
 
 ### Experimental

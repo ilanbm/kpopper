@@ -19,6 +19,14 @@ pub enum Command {
     Process(ProcessOptions),
     Status(StatusOptions),
     Pending(PendingOptions),
+    /// Inspect or acknowledge notices offered to the current Codex session.
+    Receipt {
+        #[arg(long)] epoch: String,
+        #[arg(long)] acknowledge: bool,
+        #[arg(required = true)] ids: Vec<String>,
+        #[arg(long)] record: Option<PathBuf>,
+        #[arg(long)] state_dir: Option<PathBuf>,
+    },
     Acknowledge(AcknowledgeOptions),
     #[command(name = "wait-delivery")]
     WaitDelivery(WaitDeliveryOptions),
@@ -172,6 +180,8 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
             cwd,
         )?
         .unwrap_or(J::Null),
+        Command::Receipt { epoch, acknowledge, ids, record, state_dir } =>
+            crate::ingestion_hooks::recipient_receipt(cwd, record.as_deref(), state_dir.as_deref(), epoch, ids, *acknowledge)?,
         Command::Pending(options) => J::Array(O::pending(
             options.record.as_deref(),
             options.state_dir.as_deref(),

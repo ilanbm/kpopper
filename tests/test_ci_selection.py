@@ -82,7 +82,7 @@ class Selection(unittest.TestCase):
 
     def test_the_plugin_plumbing_and_host_wrappers_reach_the_rust_lane(self):
         # Installed acceptance stages a plugin from these and drives its hooks.
-        for path in ("scripts/hook.sh", "scripts/session_gate.sh", "scripts/native_runtime.sh",
+        for path in ("scripts/hook.sh", "scripts/session_gate.sh", "scripts/native_runtime.sh", "scripts/native_path.sh",
                      "adapters/codex/plugin-hooks.json", "adapters/cursor/scripts/gate-open.sh",
                      "adapters/copilot/cli/hook.sh", "adapters/windsurf/hooks.json"):
             with self.subTest(path=path):

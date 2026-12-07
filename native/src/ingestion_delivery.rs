@@ -152,8 +152,50 @@ fn validated_session(value: J) -> Result<J> {
         }),
         "recipient offered-signal state is invalid",
     )?;
+    if let Some(ack) = value.get("acknowledged") {
+        let ids = ack.as_array().ok_or_else(|| error("invalid recipient acknowledgement state"))?;
+        require(ids.iter().all(|id|id.as_str().is_some_and(|s|unique.contains(s))), "acknowledgement without a recipient offer")?;
+    }
     Ok(value)
 }
+
+pub(crate) fn notice_state(
+    layout: &S::Layout,
+    to: &str,
+    epoch: &str,
+    notice: &J,
+    offered: bool,
+) -> Result<&'static str> {
+    let default = if offered {
+        "attempted_unknown"
+    } else {
+        "pending"
+    };
+    let Some(event) = notice["event_id"].as_str() else {
+        return Ok(default);
+    };
+    let id = job_id(to, event);
+    let Some(raw) = S::read_json(&job_path(layout, &id))? else {
+        return Ok(default);
+    };
+    let job = validated_job(raw, Some(&id))?;
+    if job["recipient"] != to
+        || job["event_id"] != event
+        || job.get("delivered_epoch").unwrap_or(&job["epoch"]) != epoch
+        || !job["signal_ids"]
+            .as_array()
+            .is_some_and(|a| a.contains(&notice["id"]))
+    {
+        return Ok(default);
+    }
+    Ok(match job["status"].as_str() {
+        Some("sent") if job["delivery"] != "hook" => "accepted_by_host",
+        Some("failed") if !offered => "failed_definitely",
+        Some("sending" | "unknown" | "sent") => "attempted_unknown",
+        _ => default,
+    })
+}
+
 fn session(layout: &S::Layout, to: &str) -> Result<J> {
     let path = session_path(layout, to);
     let value = match S::read_json(&path)? {
@@ -429,8 +471,14 @@ pub fn wait(
             };
             let offered = current_session["offered"].as_array().unwrap();
             if ids.iter().all(|id| offered.iter().any(|value| value == id)) {
-                current["status"] = json!("sent");
-                current["outcome"] = json!("sent");
+                let acknowledged = current_session["acknowledged"].as_array();
+                let result = if ids.iter().all(|id| acknowledged.is_some_and(|a|a.iter().any(|v|v==id))) {
+                    "sent"
+                } else {
+                    "unknown"
+                };
+                current["status"] = json!(result);
+                current["outcome"] = json!(result);
                 current["delivery"] = json!("hook");
                 current["delivered_epoch"] = current_session["epoch"].clone();
                 current["signal_ids"] = json!(ids);

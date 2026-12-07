@@ -1,5 +1,13 @@
 # A conversation from opening to the next session
 
+## Codex event dispatch
+
+The current Codex plugin opens with a small reader handle. Request a checked
+view when the task needs one. The canonical-opening examples below also describe
+the explicit and legacy opening commands. The checked view, its source revision
+and the host acknowledgement remain distinct. An ordinary notification waits for
+a subsequent prompt or tool boundary. See the [event table](../adapters/codex/README.md).
+
 This walkthrough describes the Codex managed route. The same record can be read
 with ordinary CLI commands; see the [runnable shipping-policy example](../examples/context-conversation/README.md).
 Commands are illustrative where they contain `REV` or `BINDING`: use the exact
@@ -191,7 +199,7 @@ An old revision is refused, not silently redirected. A fresh full checkpoint is
 required even when experimental delta delivery is enabled.
 
 These guarantees depend on the host invoking the hook and allowing it to finish.
-The Codex prompt hook has a 15-second timeout. If the host disables or terminates
+The packaged Codex dispatcher has a three-second synchronous timeout. If the host disables or terminates
 it before output, the plugin cannot guarantee a model-visible warning. A successful
 command or complete local stdout alone also does not prove that the host retained
 all of that output. Keep source-reading success separate from acknowledged

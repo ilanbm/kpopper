@@ -1,6 +1,6 @@
 ---
 name: ground
-description: "Retrieve the project's knowledge record through the kpopper reader before answering from memory or from project files. Never load, search or interpret GROUNDING.yaml/PROVENANCE.yaml with generic filesystem tools or delegate that work to another agent. Use before answering about the project's state, a number, a date, a decision, a source, a deadline or what was agreed - even a casual 'what's the situation with X' or 'is that quote still current'; before changing a recorded value; and whenever the opener or a grounding line names entries. After finding relevant IDs, prefer kpop context to read them with their declared dependencies and checks. Uses pull for concise readings or when the checked reader is unavailable, affects for changed inputs, and search when no ID is known. A missing id is not absence. Not for showing the record's page (the hub skill). Requests come in any language."
+description: "Use when a claim depends on stored project knowledge or before changing it. Read via kpop search, context or affects. Never read or delegate GROUNDING.yaml/PROVENANCE.yaml directly. Use conversation and named file evidence directly when sufficient."
 ---
 
 # Ground
@@ -27,11 +27,10 @@ Add to it in the shape it already uses.
 **Ask it what moved; do not read it whole.** Reading the record whole costs its full size on
 every session, and almost none of it moved since the last one.
 
-**One command opens the session:** `kpop open`. It prints the record's own head —
-what this project is, where the record actually lives if this file is a pointer — and then
-only what needs a person: ranked, cut to a budget, and honest about how many it left out.
-On a clean record that is a few lines. The plugin runs this by itself at session start; if
-a project with a record shows no such report, run it by hand.
+In Codex, use the command in `KPOPPER_AGENT_CONTEXT` when the task depends on a stored fact or decision.
+Read exact IDs with `context`, or `search` by subject first. Use `session view` for a broader view.
+A file lookup or repeat can use the named file or previous answer directly. A previous project decision needs its checked source.
+Other hosts may supply an opening view or attention summary. `kpop open` also prints that summary on demand.
 
 **When the hook already supplied a checked view with `revision=...`, reuse it.** Expand the
 relevant branch and read the claim through `kpopper_read` or the `session read` command named

@@ -430,7 +430,7 @@ jobs:
   release:
     if: inputs.validation != 'readers'
     # A cold Intel macOS build can take 41 minutes before acceptance and packaging.
-    timeout-minutes: ${{ matrix.target == 'darwin-x86_64' && 60 || 45 }}
+    timeout-minutes: ${{ inputs.publish && 150 || matrix.target == 'darwin-x86_64' && 60 || 45 }}
     # Distribution acceptance retains every selected target even when routine test suites
     # use only the primary platforms. Publication always builds all five binaries. The older manual
     # without-darwin-x86_64 scope retains its Linux-only release build for compatibility.
@@ -626,6 +626,7 @@ jobs:
           python native/ci/platform_acceptance.py
           --binary "${{ runner.temp }}/native-bundle/${{ matrix.binary }}"
           --output "${{ runner.temp }}/native-evidence"
+          --hook-samples ${{ inputs.publish && 1000 || 2 }}
       - name: Retain the exercised native bundle
         if: ${{ !cancelled() && steps.native-acceptance.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

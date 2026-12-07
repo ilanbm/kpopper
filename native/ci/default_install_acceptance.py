@@ -184,7 +184,8 @@ def main():
     payload = {"session_id": "installed-native", "cwd": str(project), "source": "startup",
                "hook_event_name": "SessionStart"}
     result = run("10-plugin-open", [bash, "-c", opening], json.dumps(payload), plugin_environment)
-    line = next((line for line in result.stdout.splitlines() if line.startswith("KPOPPER_AGENT_CONTEXT ")), None)
+    opening_text = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+    line = next((line for line in opening_text.splitlines() if line.startswith("KPOPPER_AGENT_CONTEXT ")), None)
     if line is None:
         raise RuntimeError("installed plugin did not emit its native command")
     context = json.loads(line.split(" ", 1)[1])
@@ -220,7 +221,7 @@ def main():
     if entry.read_bytes() != before:
         raise RuntimeError("installed hooks changed canonical source bytes")
     # A stock blocking runtime cannot pass this probe merely by printing the same
-    # version: create a real missing-intent finding after the opening baseline.
+    # version: create a real publication receipt after the lightweight opening.
     run("30-unattributed-write", [*context["command"], "add", "p.unattributed", "v=1"], env=plugin_environment)
     before_diagnostics = entry.read_bytes()
     main_prompt = dict(payload, hook_event_name="UserPromptSubmit", prompt="Which version worked better?")
@@ -231,15 +232,14 @@ def main():
         stopped = run(name, command, json.dumps(main_prompt), plugin_environment)
         if stopped.stdout or stopped.stderr:
             raise RuntimeError("legacy Stop produced feedback")
-    diagnostic = next(hook["command"] for group in commands["UserPromptSubmit"]
-                      for hook in group["hooks"] if "session_gate.sh" in hook["command"])
+    diagnostic = commands["UserPromptSubmit"][0]["hooks"][0]["command"]
     result = run("33-prompt-diagnostics", [bash, "-c", diagnostic], json.dumps(main_prompt), plugin_environment)
     notice = json.loads(result.stdout)
     if set(notice) != {"hookSpecificOutput"} or result.stderr:
         raise RuntimeError("diagnostics contained flow-control or visible warning output")
     specific = notice["hookSpecificOutput"]
     if specific.get("hookEventName") != "UserPromptSubmit" or "p.unattributed" not in specific.get("additionalContext", ""):
-        raise RuntimeError("fresh missing-intent diagnostic did not reach prompt context")
+        raise RuntimeError("fresh publication receipt did not reach prompt context")
     repeated = run("34-prompt-diagnostics-once", [bash, "-c", diagnostic], json.dumps(main_prompt), plugin_environment)
     if repeated.stdout or repeated.stderr or entry.read_bytes() != before_diagnostics:
         raise RuntimeError("diagnostics repeated or changed the canonical record")

@@ -121,6 +121,66 @@ impl ReadDiscovery {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct HookStamp {
+    ledger: String,
+    tasks: BTreeMap<String, Option<String>>,
+    checked_at: i64,
+    wake: Option<i64>,
+    inputs: Option<crate::source_capture::HookInputs>,
+}
+
+impl HookStamp {
+    fn tasks(data: &Value) -> Result<BTreeMap<String, Option<String>>> {
+        data["items"]
+            .as_object()
+            .into_iter()
+            .flat_map(|items| items.values())
+            .filter_map(|item| item["task"].as_str())
+            .map(|task| Ok((task.to_owned(), fingerprint(task)?)))
+            .collect()
+    }
+    fn new(data: &Value, now: DateTime<Utc>) -> Result<Self> {
+        let mut stamp = Self {
+            ledger: digest(data)?,
+            tasks: Self::tasks(data)?,
+            checked_at: now.timestamp_micros(),
+            wake: None,
+            inputs: None,
+        };
+        for item in data["items"]
+            .as_object()
+            .into_iter()
+            .flat_map(|items| items.values())
+        {
+            stamp.observe_deadline(&item["claim"]["expires_at"], now)?;
+            stamp.observe_deadline(&item["lease"]["expires_at"], now)?;
+        }
+        Ok(stamp)
+    }
+    fn observe_deadline(&mut self, value: &Value, now: DateTime<Utc>) -> Result<()> {
+        if let Some(v) = value.as_str() {
+            let due = triggers::parse_time(v, "UTC")?;
+            if due > now {
+                let micros = due.timestamp_micros();
+                self.wake = Some(self.wake.map_or(micros, |old| old.min(micros)));
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn current(&self, store: &Store, data: &Value) -> Result<bool> {
+        let now = store.now().timestamp_micros();
+        Ok(now >= self.checked_at
+            && self.wake.is_none_or(|due| now < due)
+            && self.ledger == digest(data)?
+            && self.tasks == Self::tasks(data)?
+            && self
+                .inputs
+                .as_ref()
+                .is_some_and(|i| i.current(store.record(), store.workspace())))
+    }
+}
+
 pub struct Store {
     location: Location,
     pub root: PathBuf,
@@ -166,7 +226,7 @@ fn maintenance_local_instant(
     None
 }
 
-fn state_home() -> Result<PathBuf> {
+pub(crate) fn state_home() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("XDG_STATE_HOME").filter(|value| !value.is_empty()) {
         let path = PathBuf::from(path);
         require(path.is_absolute(), "XDG_STATE_HOME must be absolute")?;
@@ -1339,7 +1399,7 @@ impl Store {
     }
 
     fn graph(&self, data: &Value) -> Result<Graph> {
-        self.graph_inner(data)
+        self.graph_inner(data, None)
             .map_err(|reason| error(format!("Knowledge record unavailable: {reason}")))
     }
 
@@ -1370,7 +1430,7 @@ impl Store {
         }
     }
 
-    fn graph_inner(&self, data: &Value) -> Result<Graph> {
+    fn graph_inner(&self, data: &Value, guard: Option<&mut Option<crate::source_capture::HookInputs>>) -> Result<Graph> {
         let record = PathBuf::from(data["config"]["record"].as_str().unwrap());
         let workspace = PathBuf::from(data["config"]["workspace"].as_str().unwrap());
         let paths = vec![record];
@@ -1385,6 +1445,7 @@ impl Store {
         let capabilities =
             crate::reasoning_fields::capabilities(capture.ordinary_document(), None)?;
         let core = H::string_is(&H::map(&capabilities)?["profile"], "core/v1");
+        if !core && let Some(out) = guard { *out = capture.hook_inputs(); }
         if core {
             let context = crate::reasoning_context::CapturedAssessment::from_snapshot(
                 capture.snapshot()?.clone(),
@@ -1915,11 +1976,38 @@ impl Store {
     }
 
     pub(crate) fn scan_data(&self, limit: usize, data: &Value) -> Result<Value> {
+        self.scan_inner(limit, data, None)
+    }
+
+    pub(crate) fn scan_for_hook(&self, data: &Value) -> Result<(Value, Option<HookStamp>)> {
+        let Ok(mut stamp) = HookStamp::new(data, self.now()) else {
+            // A missing task is itself a reportable finding. Only the cache is optional.
+            return self.scan_data(3, data).map(|report| (report, None));
+        };
+        let result = self.scan_inner(3, data, Some(&mut stamp))?;
+        // Remote task status has a separate observation-expiry clock. Keep its
+        // full checked scan until that clock is represented in the hook stamp.
+        let local_tasks = data["items"].as_object().is_some_and(|items| {
+            items.values().all(|item| {
+                item["task"]
+                    .as_str()
+                    .is_some_and(|task| !task.starts_with("https://"))
+                    && item["spec"]["maintenance"].is_null()
+            })
+        });
+        let cacheable = local_tasks
+            && stamp.inputs.is_some()
+            && result["degraded"] != true
+            && result["maintenance_health"].is_null();
+        Ok((result, cacheable.then_some(stamp)))
+    }
+
+    fn scan_inner(&self, limit: usize, data: &Value, mut hook: Option<&mut HookStamp>) -> Result<Value> {
         require(
             (1..=100).contains(&limit),
             "limit must be between 1 and 100",
         )?;
-        let (graph, graph_error) = match self.graph(data) {
+        let (graph, graph_error) = match self.graph_inner(data, hook.as_deref_mut().map(|h| &mut h.inputs)).map_err(|reason| error(format!("Knowledge record unavailable: {reason}"))) {
             Ok(graph) => (graph, None),
             Err(reason) => (Graph::default(), Some(reason.to_string())),
         };
@@ -1974,6 +2062,13 @@ impl Store {
                 )
             })
             .collect::<Map<_, _>>();
+        if let Some(stamp) = hook {
+            for row in &rows {
+                for date in [&row["wake_hint"], &row["next_at"]] {
+                    stamp.observe_deadline(date, now)?;
+                }
+            }
+        }
         let omitted = rows.len().saturating_sub(limit);
         let maintenance_omitted = graph.maintenance.len().saturating_sub(1);
         let maintenance_health = crate::followup_daily::maintenance_health(data, now)?;
@@ -2970,5 +3065,44 @@ mod scoped_continuity_tests {
         assert!(store.scoped_read_continuity(&["fact.other".into()], &captured, &workspace.join("GROUNDING.yaml")).unwrap().is_none());
         store.resolve_with_authority("clock-check", "cancelled", "fixture://closed", Some("fixture://user-closed")).unwrap();
         assert!(store.scoped_read_continuity(&["fact.value".into()], &captured, &workspace.join("GROUNDING.yaml")).unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod codex_hook_stamp_tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn quiet_stamp_expires_on_time_task_or_source_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("project");
+        fs::create_dir(&work).unwrap();
+        let record = work.join("GROUNDING.yaml");
+        fs::write(&record, "known:\n  p.pin: {v: 42}\n").unwrap();
+        let state = dir.path().join("private");
+        let now = Utc.with_ymd_and_hms(2026, 12, 7, 12, 0, 0).unwrap();
+        let store = Store::at_in_state(&work, &state, now).unwrap();
+        store.setup(None, "UTC", None, true).unwrap();
+        let file = work.join("check.txt");
+        fs::write(&file, "check pin").unwrap();
+        store
+            .add(
+                json!({"id":"schedule","task":file,"title":"Check pin","why":"Review pin.",
+            "how":"Inspect source.","scope":"fixture","related":["p.pin"],
+            "when":{"at":"2026-12-07T12:01:00Z"}}),
+            )
+            .unwrap();
+        let data = store.load(true).unwrap().unwrap();
+        let (_, stamp) = store.scan_for_hook(&data).unwrap();
+        let stamp = stamp.expect("simple watched source is cacheable");
+        assert!(stamp.current(&store, &data).unwrap());
+        let later = Store::at_in_state(&work, &state, now + Duration::minutes(1)).unwrap();
+        assert!(!stamp.current(&later, &data).unwrap());
+        fs::write(&file, "new action").unwrap();
+        assert!(!stamp.current(&store, &data).unwrap());
+        fs::write(&file, "check pin").unwrap();
+        fs::write(&record, "known:\n  p.pin: {v: 43}\n").unwrap();
+        assert!(!stamp.current(&store, &data).unwrap());
     }
 }

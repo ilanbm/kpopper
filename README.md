@@ -994,11 +994,10 @@ The CLI entry points are `kpop experimental hub` and `kpop experimental annotate
 
 **Context during a conversation**
 
-Codex opens a [canonical view](docs/context-upgrade.md) by default: original bodies
-for the selected evidence, navigation for the rest, and automatic anchors for
-follow-up questions. Full selected views remain the default; incremental delta
-delivery is experimental and off. Other hosts retain their existing opening.
-The persistent record needs no migration for this upgrade.
+Codex starts with the installed reader command. When a question depends on stored
+knowledge, read its checked source with `kpop context`, or open the
+[canonical view](docs/context-upgrade.md) on demand. The session can retain
+revision-bound views and cited evidence for later reads.
 
 Follow the [conversation lifecycle](docs/session-lifecycle.md), try the
 [worked CLI example](examples/context-conversation/README.md), or use the

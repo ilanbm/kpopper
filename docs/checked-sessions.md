@@ -7,9 +7,7 @@ and recovery routes. The `session` commands below remain the transport and setup
 
 The session transport opens a complete navigable view of the record, keeps exact field references, and computes assessment fields with a local Lean core. It exposes operations through the command line and MCP. It does not apply pending proposals or certify source-world truth.
 
-Codex uses [canonical opening](canonical-view.md) by default, with automatic anchors
-on managed follow-up queries. Full selected views remain the default; delta delivery
-is experimental and off. Other hosts retain their previous opening unless opted in.
+Codex supplies a reader handle at startup. An explicit [canonical view](canonical-view.md) can use automatic anchors and managed delivery.
 The [upgrade guide](context-upgrade.md) explains settings and compatibility; the
 [conversation walkthrough](session-lifecycle.md) follows the complete lifecycle.
 
@@ -95,7 +93,7 @@ Unassigned IDs remain visible under their namespace. Profiles cannot run code. A
 
 ## Session hooks and rollback
 
-Codex's native hook uses the bundled runtime for its default canonical opening.
+The Codex dispatcher identifies the bundled runtime. Request a current canonical view with `kpop session view` or reuse an explicit revision.
 Other hosts can explicitly enable the checked session path:
 
 ```sh
@@ -103,7 +101,7 @@ kpop session enable --tokens 16000
 kpop session disable
 ```
 
-For Codex, `KPOPPER_CANONICAL_VIEW=0` selects the ordinary opening for this process.
+For Codex, `KPOPPER_CANONICAL_VIEW=0` disables managed canonical-view continuity for this process.
 `KPOPPER_SESSION_DISABLE=1` takes precedence even over explicit canonical opt-in.
 `session enable` without a token argument retains its 1,000-token default; that
 allowance often needs the ordinary fallback. Use 16,000 to restore the canonical
@@ -171,7 +169,7 @@ release.state == "awaiting review"
 metrics.failures > 0
 ```
 
-JSON strings retain JSON escaping. Single-quoted strings support only `\\` and `\'`
+JSON strings retain JSON escaping. Single-quoted strings support only `\` and `\'`
 escapes. Spaces inside quotes are significant; the original expression is retained in
 the assessment. Malformed quotes, trailing expressions, undeclared references, missing
 values and incompatible types remain unknown. Null, arrays, objects and operators

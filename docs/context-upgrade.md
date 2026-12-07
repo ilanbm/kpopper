@@ -1,9 +1,8 @@
 # Context and conversation upgrade
 
-Codex now opens a canonical view of the project's record and uses cited evidence
-to help rank follow-up questions. A selected view contains complete original
-bodies, typed relations, and routes to everything still folded. It keeps the
-same source identities as `GROUNDING.yaml`.
+Codex opens with the reader location and session identity. An explicit checked
+view supplies complete original bodies, typed relations and revision-bound routes.
+The primary can answer from a named file or the preceding turn directly.
 
 Read the [conversation walkthrough](session-lifecycle.md) for worked scenarios,
 the [runnable example](../examples/context-conversation/README.md) for CLI use,
@@ -13,7 +12,7 @@ and the [canonical reference](canonical-view.md) for the wire format and flags.
 
 | Capability | Codex managed session | Standalone CLI and other hosts |
 |---|---|---|
-| Canonical opening | Default; explicit opt-out is available | Other hosts retain their previous opening unless opted in |
+| Canonical opening | On demand through the checked reader | Other hosts retain their previous opening unless opted in |
 | Full selected view | Default for each read | `session view` returns the full selected view |
 | Automatic follow-up anchors | Default for nonempty queries on an active managed route | Explicit `--anchor` values only |
 | Incremental delta delivery | Experimental; off unless `KPOPPER_VIEW_DELTA=1` | Full-view output |
@@ -25,8 +24,8 @@ for the captured scope; only direct body rows establish that a body was read.
 
 ## What changes in a conversation
 
-At startup the agent receives attention items and either a complete opening view
-or a bound route for reading it. It can then focus by question, read an exact ID,
+At startup the dispatcher supplies the session identity and the exact reader command.
+An explicit managed view can focus by question, read an exact ID,
 expand a group, or inspect group membership. Source and dependency relations remain
 distinct from navigation labels. Large navigation trees can fold to a coarser
 frontier while preserving routes and exact coverage.
@@ -72,11 +71,11 @@ Source changes, scope changes and lost history require a fresh full checkpoint.
 
 | Setting or command | Effect |
 |---|---|
-| `KPOPPER_CANONICAL_VIEW=0` | Use the ordinary opening for this process |
+| `KPOPPER_CANONICAL_VIEW=0` | Disable managed canonical-view continuity for this process |
 | `kpop session disable` | Durable project opt-out from the configured session opening |
 | `kpop session enable --tokens 16000` | Enable with the canonical default token allowance |
 | `KPOPPER_SESSION_DISABLE=1` | Hard session opt-out, including explicit canonical opt-in |
-| `KPOPPER_CANONICAL_VIEW=1` | Explicitly request canonical opening; overrides `enabled:false`, but not the hard opt-out |
+| `KPOPPER_CANONICAL_VIEW=1` | Permit an explicit managed canonical view when enabled for this workspace |
 | `--no-auto-anchors` | Disable inferred anchors for one query |
 | `KPOPPER_AUTO_ANCHORS=0` | Disable inferred anchors in the process |
 | `--anchor ORIGINAL_ID` | Replace inferred anchors with an explicit list; repeat for multiple IDs |
@@ -84,7 +83,7 @@ Source changes, scope changes and lost history require a fresh full checkpoint.
 | `KPOPPER_VIEW_DELTA=1` | Opt into experimental managed delta delivery |
 
 Boolean feature flags accept `0` and `1`; invalid values disable the feature.
-Canonical startup warns on invalid configuration. Default startup falls back
+An explicit canonical opener warns on invalid configuration. Its compatibility route falls back
 visibly within the original record and scope when possible; an explicit canonical
 request reports failure. `session enable` without `--tokens` uses its existing
 1,000-token allowance, which often selects the ordinary fallback.

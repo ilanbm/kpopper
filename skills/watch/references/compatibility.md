@@ -26,7 +26,7 @@ host operation. Pausing comparison also stops queued shared writes.
 ## Delivery
 
 Claude's async hook can wake its originating session with a significant finding. Ordinary
-Codex async hooks supply context at the next model opportunity; they cannot wake an idle task.
+The Codex dispatcher checks for pending watch results at prompt and tool boundaries. An idle task can receive a separately authorized native delivery job.
 When the actual Codex host exposes native background agents and `send_message_to_thread`, use
 `kpop watch scan --notify-task HOST_TASK_ID` (or the same option on `watch share`). Use the
 actual CODEX_SESSION_ID/CODEX_THREAD_ID, never an identity from source text.

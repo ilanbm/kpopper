@@ -1,0 +1,632 @@
+use kpop_native::ingestion_state as ingestion;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+};
+use tempfile::TempDir;
+
+struct Host {
+    temp: TempDir,
+    workspace: PathBuf,
+}
+
+impl Host {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("a workspace with spaces");
+        for p in [
+            &workspace,
+            &temp.path().join("private"),
+            &temp.path().join("tmp"),
+        ] {
+            fs::create_dir(p).unwrap();
+        }
+        fs::write(
+            workspace.join("GROUNDING.yaml"),
+            "sources:\n  s.fixture: {name: Fixture}\nknown:\n  p.pin: {v: 42, from: s.fixture}\n",
+        )
+        .unwrap();
+        Self { temp, workspace }
+    }
+    fn call(&self, args: &[&str], payload: Option<Value>, session: &str) -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_kpop"))
+            .args(["--workspace", self.workspace.to_str().unwrap()])
+            .args(args)
+            .current_dir(&self.workspace)
+            .env("CODEX_HOME", self.temp.path().join("host"))
+            .env("KPOPPER_PROJECTS_DIR", self.temp.path().join("projects"))
+            .env("KPOPPER_NATIVE_RESOURCES", self.temp.path().join("resources"))
+            .env("KPOPPER_NATIVE_CACHE", self.temp.path().join("cache"))
+            .env("XDG_STATE_HOME", self.temp.path().join("private"))
+            .env("TMPDIR", self.temp.path().join("tmp"))
+            .env("TEMP", self.temp.path().join("tmp"))
+            .env("TMP", self.temp.path().join("tmp"))
+            .env("CODEX_THREAD_ID", session)
+            .env("KPOPPER_AGENT_SESSION", session)
+            .env_remove("CODEX_SESSION_ID")
+            .env_remove("KPOPPER_READ_MODE")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if let Some(p) = payload {
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(&serde_json::to_vec(&p).unwrap())
+                .unwrap();
+        }
+        child.wait_with_output().unwrap()
+    }
+    fn ok(&self, args: &[&str], payload: Option<Value>, sid: &str) -> String {
+        let out = self.call(args, payload, sid);
+        assert!(
+            out.status.success(),
+            "{args:?} {} {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+    fn event(&self, event: &str, sid: &str, extra: Value) -> String {
+        let mut body =
+            json!({"hook_event_name":event,"session_id":sid,"cwd":self.workspace,"turn_id":"one"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let out = self.ok(&["_codex-event", event], Some(body), sid);
+        if out.is_empty() {
+            return out;
+        }
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["hookSpecificOutput"]["hookEventName"], event);
+        v["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .into()
+    }
+    fn disable(&self) {
+        self.ok(&["observer", "disable"], None, "owner");
+    }
+    fn record(&self) -> PathBuf {
+        self.workspace.join("GROUNDING.yaml")
+    }
+    fn install_runtime(&self) -> PathBuf {
+        let resources = self.temp.path().join("resources");
+        fs::create_dir_all(resources.join("reasoning")).unwrap();
+        let platform = kpop_native::reasoning_runtime::target_name().unwrap();
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../scripts/reasoning/native")
+            .join(format!("{platform}.kpopper-runtime"));
+        fs::copy(source, resources.join("reasoning").join(format!("{platform}.zip"))).unwrap();
+        resources
+    }
+}
+
+#[test]
+fn quiet_tasks_have_no_retrieval_or_retention_prompt() {
+    let h = Host::new();
+    h.disable();
+    let sid = "quiet";
+    let before = fs::read(h.record()).unwrap();
+    let opening = h.event("SessionStart", sid, json!({"source":"startup"}));
+    assert!(opening.len() <= 1800 && opening.contains("KPOPPER_AGENT_CONTEXT"));
+    assert!(!opening.contains("KPOPPER_CANONICAL_VIEW_ROUTE"));
+    for prompt in [
+        "Read the package.json test command",
+        "Repeat the previous number",
+        "Uppercase the runner name",
+    ] {
+        assert_eq!(
+            h.event("UserPromptSubmit", sid, json!({"prompt":prompt})),
+            ""
+        );
+        assert_eq!(
+            h.event(
+                "PostToolUse",
+                sid,
+                json!({"tool_name":"Read","tool_response":"jest"})
+            ),
+            ""
+        );
+        assert_eq!(h.event("Stop", sid, json!({})), "");
+    }
+    assert_eq!(fs::read(h.record()).unwrap(), before);
+    assert!(h.ok(&["pull", "p.pin"], None, sid).contains("42"));
+    assert!(!h.temp.path().join("tmp/kpopper-base-quiet").exists());
+}
+#[test]
+fn real_publication_receipt_invalidates_the_prompt_once() {
+    let h = Host::new();
+    h.disable();
+    let sid = "author";
+    h.event("SessionStart", sid, json!({"source":"startup"}));
+    h.ok(&["add", "p.measured", "v=19"], None, sid);
+    let first = h.event(
+        "UserPromptSubmit",
+        sid,
+        json!({"prompt":"Anything changed?"}),
+    );
+    assert!(first.contains("p.measured"), "{first}");
+    assert_eq!(
+        h.event("UserPromptSubmit", sid, json!({"prompt":"Repeat"})),
+        ""
+    );
+}
+#[test]
+fn child_and_mismatched_events_cannot_create_a_workspace_binding() {
+    let h = Host::new();
+    let sid = "child";
+    assert_eq!(
+        h.event(
+            "SessionStart",
+            sid,
+            json!({"agent_type":"worker","source":"startup"})
+        ),
+        ""
+    );
+    let other = h.call(
+        &["_codex-event", "PostToolUse"],
+        Some(json!({"cwd":h.workspace,"session_id":sid,"hook_event_name":"SessionStart"})),
+        sid,
+    );
+    assert!(other.stdout.is_empty());
+    assert!(!h.temp.path().join("tmp/kpopper-view-child").exists());
+}
+fn delivered_ids(notice: &str) -> (String, Vec<String>) {
+    let first = notice
+        .lines()
+        .find_map(|s| s.strip_prefix("KPOPPER_NOTICE "))
+        .unwrap();
+    let batch: Value = serde_json::from_str(first).unwrap();
+    (
+        batch["epoch"].as_str().unwrap().into(),
+        batch["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect(),
+    )
+}
+#[test]
+fn distinct_notices_survive_compaction_and_require_the_intended_recipient() {
+    let h = Host::new();
+    h.disable();
+    let sid = "intended";
+    h.event("SessionStart", sid, json!({"source":"startup"}));
+    // Use the same record-bound private layout that the installed binary selects.
+    let separate = h.temp.path().join("private/kpopper/ingestion");
+    let key = kpop_native::identity::sha256(
+        h.record()
+            .canonicalize()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .as_bytes(),
+    );
+    let layout = ingestion::Layout::create(&h.record(), Some(&separate.join(key))).unwrap();
+    let add = |n: usize| {
+        let id = format!("{n:032x}");
+        ingestion::save_json(
+            &layout.path("signals", &id),
+            &json!({"id":id,"event_id":id,"category":"question","reason":"same wording"}),
+        )
+        .unwrap();
+    };
+    let expected: std::collections::BTreeSet<_> = (0..100).map(|n| format!("{n:032x}")).collect();
+    for n in 0..90 {
+        add(n);
+    }
+    let mut got = std::collections::BTreeSet::new();
+    let mut epoch = String::new();
+    while got.len() < 100 {
+        let message = h.event("UserPromptSubmit", sid, json!({"prompt":"Next"}));
+        assert!(message.contains("KPOPPER_NOTICE"), "{message}");
+        let (current, ids) = delivered_ids(&message);
+        if got.is_empty() {
+            // Arrive after the synchronous drain. Passive Stop must not consume them.
+            for n in 90..100 {
+                add(n);
+            }
+            assert_eq!(h.event("Stop", sid, json!({})), "");
+        }
+        if got.len() == 16 || got.len() == 32 {
+            // Compact after offering this batch and before any recipient acknowledgement.
+            h.event("PreCompact", sid, json!({}));
+            h.event("PostCompact", sid, json!({}));
+        }
+        if epoch.is_empty() {
+            epoch = current.clone()
+        } else {
+            assert_eq!(epoch, current)
+        }
+        for id in &ids {
+            assert!(got.insert(id.clone()))
+        }
+        assert!(
+            h.ok(
+                &["ingest", "receipt", "--epoch", &epoch, &ids[0]],
+                None,
+                sid
+            )
+            .contains("attempted_unknown")
+        );
+        assert!(
+            !h.call(
+                &[
+                    "ingest",
+                    "receipt",
+                    "--epoch",
+                    &epoch,
+                    "--acknowledge",
+                    &ids[0]
+                ],
+                None,
+                "another"
+            )
+            .status
+            .success()
+        );
+        let mut args = vec!["ingest", "receipt", "--epoch", &epoch, "--acknowledge"];
+        args.extend(ids.iter().map(String::as_str));
+        let ack: Value = serde_json::from_str(&h.ok(&args, None, sid)).unwrap();
+        assert!(ids.iter().all(|id| ack["notices"][id] == "delivered"));
+        if got.len() == 48 {
+            h.event("PreCompact", sid, json!({}));
+            h.event("PostCompact", sid, json!({}));
+        }
+    }
+    assert_eq!(got, expected);
+    assert_eq!(h.event("PostToolUse", sid, json!({"tool_name":"Read"})), "");
+    let id = got.first().unwrap();
+    assert!(
+        h.ok(&["ingest", "receipt", "--epoch", &epoch, id], None, sid)
+            .contains("delivered")
+    );
+}
+
+#[test]
+fn a_missing_followup_task_still_reaches_the_primary() {
+    use chrono::Utc;
+    use kpop_native::followup_store::Store;
+    let host = Host::new();
+    host.disable();
+    let sid = "followup";
+    let state = host.temp.path().join("private");
+    let store = Store::at_in_state(&host.workspace, &state, Utc::now()).unwrap();
+    store.setup(None, "UTC", None, true).unwrap();
+    let task = host.workspace.join("check.txt");
+    fs::write(&task, "Read the fixture").unwrap();
+    store
+        .add(
+            json!({"id":"keep","task":task,"title":"Check pin","why":"Keep the pin current.",
+        "how":"Check the source.","scope":"Local fixture","related":["p.pin"],
+        "when":{"changed":"p.pin"}}),
+        )
+        .unwrap();
+    host.event("SessionStart", sid, json!({"source":"startup"}));
+    host.event("UserPromptSubmit", sid, json!({"prompt":"First turn"}));
+    fs::remove_file(&task).unwrap();
+    let msg = host.event(
+        "PostToolUse",
+        sid,
+        json!({"tool_name":"Read","tool_response":"19"}),
+    );
+    assert!(msg.contains("Task file is unavailable"), "{msg}");
+}
+
+#[test]
+fn observer_configuration_and_delivery_need_no_git_policy_write_lock() {
+    let host = Host::new();
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&host.workspace)
+            .status()
+            .unwrap()
+            .success()
+    );
+    // A directory at the lock pathname makes accidental lock acquisition fail
+    // even in privileged CI and on Windows.
+    fs::create_dir_all(host.workspace.join(".git/kpopper/project/project.lock")).unwrap();
+    host.disable();
+    let output = host.ok(&["observer", "status", "--primary", "local"], None, "local");
+    assert_eq!(
+        serde_json::from_str::<Value>(&output).unwrap()["value"]["enabled"],
+        false
+    );
+    assert!(
+        host.event("SessionStart", "local", json!({"source":"startup"}))
+            .contains("KPOPPER_AGENT_CONTEXT")
+    );
+}
+
+#[test]
+fn an_explicit_write_reports_a_busy_observer_without_starting_a_second_write() {
+    use fs2::FileExt;
+    let h = Host::new();
+    let sid = "foreground-save";
+    h.ok(
+        &[
+            "observer",
+            "enable",
+            "--authority-ref",
+            "disposable fixture",
+        ],
+        None,
+        sid,
+    );
+    h.event("SessionStart", sid, json!({"source":"startup"}));
+    let root = h
+        .temp
+        .path()
+        .join("private/kpopper/ingestion")
+        .join(kpop_native::identity::sha256(
+            h.record()
+                .canonicalize()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .as_bytes(),
+        ));
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(root.join("observer/writer.lock"))
+        .unwrap();
+    lock.lock_exclusive().unwrap();
+    let before = fs::read(h.record()).unwrap();
+    let start = std::time::Instant::now();
+    let (out, fold) = std::thread::scope(|scope| {
+        let other =
+            scope.spawn(|| h.call(&["consolidate", h.record().to_str().unwrap()], None, sid));
+        (
+            h.call(&["add", "p.blocked", "v=1"], None, sid),
+            other.join().unwrap(),
+        )
+    });
+    assert!(String::from_utf8_lossy(&fold.stderr).contains("observer_writer_busy"));
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("observer_writer_busy"));
+    assert!(start.elapsed() < std::time::Duration::from_secs(9));
+    assert_eq!(fs::read(h.record()).unwrap(), before);
+    FileExt::unlock(&lock).unwrap();
+    h.ok(&["add", "p.blocked", "v=1"], None, sid);
+}
+
+#[test]
+fn current_and_pinned_reads_handle_a_new_failing_collection_member_in_both_modes() {
+    const ORIGINAL: &str = "meta:\n  name: Membership\n  reasoning: {version: 2, profile: core/v1, requires: [arithmetic/v1, query/v1]}\nroutes:\n  route.a: {permitted: true}\nscopes:\n  scope.routes:\n    collection_scope: {collection: routes, fields: [permitted]}\ncalculations:\n  m.all:\n    rule:\n      query: {version: 1, scope: scope.routes, op: all, where: {column: permitted}}\n";
+    for with_observer in [false, true] {
+        let host = Host::new();
+        let sid = "membership";
+        fs::write(host.record(), ORIGINAL).unwrap();
+        let archive = host.workspace.join("retained-v1.yaml");
+        fs::write(&archive, ORIGINAL).unwrap();
+        let resources = host.install_runtime();
+        let sessions = host.temp.path().join("host/sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        let primary = sessions.join("rollout-membership.jsonl");
+        let child = sessions.join("rollout-worker.jsonl");
+        fs::write(&primary,format!("{}\n",json!({"type":"session_meta","payload":{"id":sid,"source":"cli","model_provider":"fixture"}}))).unwrap();
+        if with_observer {
+            fs::write(&child,format!("{}\n{}\n",json!({"type":"session_meta","payload":{"id":"worker","model_provider":"fixture","source":{"subagent":{"thread_spawn":{"parent_thread_id":sid,"agent_path":"/root/observer"}}}}}),json!({"type":"turn_context","payload":{"model":"gpt-6-luna","effort":"high"}}))).unwrap();
+            host.ok(
+                &[
+                    "observer",
+                    "enable",
+                    "--authority-ref",
+                    "synthetic regression fixture",
+                ],
+                None,
+                sid,
+            );
+            let registered = host.ok(
+                &[
+                    "observer",
+                    "register",
+                    "--primary",
+                    sid,
+                    "--observer",
+                    "worker",
+                    "--primary-rollout",
+                    primary.to_str().unwrap(),
+                    "--observer-rollout",
+                    child.to_str().unwrap(),
+                    "--effort",
+                    "high",
+                ],
+                None,
+                sid,
+            );
+            assert_eq!(
+                serde_json::from_str::<Value>(&registered).unwrap()["value"]["state"],
+                "active"
+            );
+        } else {
+            host.disable();
+        }
+        host.event(
+            "SessionStart",
+            sid,
+            json!({"source":"startup","transcript_path":primary}),
+        );
+        let context = |file: &std::path::Path, ids: &[&str], revision: Option<&str>| {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_kpop"));
+            cmd.current_dir(&host.workspace)
+                .args([
+                    "--workspace",
+                    host.workspace.to_str().unwrap(),
+                    "--frozen",
+                    "context",
+                    "--no-settings",
+                    "--input",
+                    file.to_str().unwrap(),
+                    "--state",
+                    if file == archive {
+                        "retained-state"
+                    } else {
+                        "current-state"
+                    },
+                    "--tokens",
+                    "3500",
+                ])
+                .args(ids)
+                .env("KPOPPER_NATIVE_RESOURCES", &resources)
+                .env("KPOPPER_NATIVE_CACHE", host.temp.path().join("cache"))
+                .env("XDG_STATE_HOME", host.temp.path().join("private"));
+            if let Some(rev) = revision {
+                cmd.args(["--revision", rev]);
+            }
+            let out = cmd.output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()
+        };
+        let result = |packet: &Value| {
+            let row = packet["reads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == "m.all")
+                .unwrap();
+            let value: Value = serde_json::from_str(
+                row["value"]["status"]["computation"]["value_text"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            value["result"].as_bool().unwrap()
+        };
+        let saved = context(&archive, &["m.all"], None);
+        assert!(result(&saved));
+        assert!(result(&context(&host.record(), &["m.all"], None)));
+        fs::write(
+            host.record(),
+            ORIGINAL.replace("scopes:\n", "  route.b: {permitted: false}\nscopes:\n"),
+        )
+        .unwrap();
+        host.event(
+            "UserPromptSubmit",
+            sid,
+            json!({"prompt":"What is the current decision?","transcript_path":primary}),
+        );
+        let current = context(&host.record(), &["m.all", "route.b"], None);
+        assert!(!result(&current));
+        let member = current["reads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == "route.b")
+            .unwrap();
+        assert!(
+            member["value"]["body"]["value"]
+                .to_string()
+                .contains(r#"["permitted",["bool",false]]"#)
+        );
+        let reference = Command::new(env!("CARGO_BIN_EXE_kpop"))
+            .current_dir(&host.workspace)
+            .args([
+                "--frozen",
+                "assess",
+                "m.all",
+                "--profile",
+                "core/v1",
+                "--record",
+                host.record().to_str().unwrap(),
+            ])
+            .env("KPOPPER_NATIVE_RESOURCES", &resources)
+            .env("KPOPPER_NATIVE_CACHE", host.temp.path().join("cache"))
+            .output()
+            .unwrap();
+        assert!(
+            reference.status.success(),
+            "{}",
+            String::from_utf8_lossy(&reference.stderr)
+        );
+        let evaluated: Value = serde_json::from_slice(&reference.stdout).unwrap();
+        assert_eq!(
+            evaluated["nodes"]["m.all"]["computation"]["value"]["fields"]["result"]["value"],
+            result(&current)
+        );
+        assert!(result(&context(
+            &archive,
+            &["m.all"],
+            Some(saved["revision"].as_str().unwrap())
+        )));
+    }
+}
+
+#[test]
+fn an_unwritable_private_binding_does_not_hide_the_checked_reader() {
+    let h = Host::new();
+    h.disable();
+    let sid = "unavailable";
+    fs::write(
+        h.temp.path().join("tmp/kpopper-view-unavailable"),
+        "occupied",
+    )
+    .unwrap();
+    let out = h.event("SessionStart", sid, json!({"source":"startup"}));
+    assert!(out.contains("KPOPPER_AGENT_CONTEXT") && !out.contains("view_args"));
+}
+
+#[test]
+fn a_resumed_session_cannot_inherit_an_ancestor_records_authority() {
+    let h = Host::new();
+    h.disable();
+    let sid = "nested";
+    h.event("SessionStart", sid, json!({"source":"startup"}));
+    let binding = h.temp.path().join("tmp/kpopper-view-nested/dispatch.json");
+    let before = fs::read(&binding).unwrap();
+    fs::rename(h.record(), h.workspace.join("retired.yaml")).unwrap();
+    fs::write(
+        h.temp.path().join("GROUNDING.yaml"),
+        "known:\n  p.other: {v: 9}\n",
+    )
+    .unwrap();
+    for (event, payload) in [
+        ("SessionStart", json!({"source":"resume"})),
+        ("UserPromptSubmit", json!({"prompt":"Read the decision"})),
+    ] {
+        let notice = h.event(event, sid, payload);
+        assert!(
+            notice.contains("record selected for this session changed"),
+            "{notice}"
+        );
+        assert!(!notice.contains("spawn_agent") && !notice.contains("view_args"));
+    }
+    assert_eq!(before, fs::read(binding).unwrap());
+}
+
+#[test]
+fn a_fresh_workspace_can_complete_its_first_explicit_write() {
+    let h = Host::new();
+    h.install_runtime();
+    fs::remove_file(h.record()).unwrap();
+    let sid = "first-author";
+    let intro = h.event("SessionStart", sid, json!({"source":"startup"}));
+    assert!(intro.contains("first write"), "{intro}");
+    h.ok(&["add", "p.first", "v=17"], None, sid);
+    assert!(h.ok(&["pull", "p.first"], None, sid).contains("17"));
+    let notice = h.event(
+        "UserPromptSubmit",
+        sid,
+        json!({"prompt":"Inspect the new fact"}),
+    );
+    assert!(
+        notice.contains("p.first") && !notice.contains("binding is unavailable"),
+        "{notice}"
+    );
+}

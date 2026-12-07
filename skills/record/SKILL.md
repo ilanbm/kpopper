@@ -1,11 +1,11 @@
 ---
 name: record
-description: "Retain sourced findings, decisions, measurements, corrections and open questions in the project's knowledge record. When a Codex primary receives kpopper's observer bootstrap and existing instructions authorize retention, spawn one native subagent named observer to write and verify the record. Use whenever a material finding arises, before a handoff or PR, and before finishing. The first authorized write creates GROUNDING.yaml. Covers update, add, set, review, same and distinct, judgments with a falsifier, and background capture."
+description: "Use when authorized work yields a material finding, decision, measurement, correction or open question. In Codex, follow the authorized bootstrap to spawn one native observer to write and verify. Ordinary lookups and repeated answers need no capture."
 ---
 
 # Record
 
-**Codex primary receiving an observer bootstrap.** When existing user or project instructions authorize retention, call `spawn_agent` once with `task_name="observer"`, `fork_turns="none"`, and the model and effort in the bootstrap. Pass the named workspace, primary ID, executable, worker guide, authority and its start boundary. Continue the foreground task immediately. The worker owns the write and cited readback. Respect explicit restrictions on delegation. When the tool is unavailable or startup fails, the primary handles authorized retention.
+**Codex primary receiving an observer bootstrap.** When existing user or project instructions authorize retention, call `spawn_agent` once with `task_name="observer"`, `fork_turns="none"`, and the model and effort in the bootstrap. Pass the named workspace, primary ID, executable, worker guide, authority and its start boundary. Continue the foreground task immediately. The worker owns the write and cited readback. Respect explicit restrictions on delegation. When the tool is unavailable or startup fails, the primary handles authorized retention. A Codex opening with observer disabled or foreground_fallback false supports explicit authorized writes. Keep unattended maintenance off for that scope.
 
 Record the source and its location, the rule used for a calculation, and the premises and re-opener for a conclusion. Use the native `kpop` or `kpopper` executable in `KPOPPER_AGENT_CONTEXT.command` when supplied. Pass its `environment` to write commands. The session identity attributes the write. User or project instructions supply permission. Never invent an identity or guess a path. In ordinary conversation, name the product **kpopper** and describe the action in the user's language. Reserve `kpopper:record` for invocation or technical explanation.
 

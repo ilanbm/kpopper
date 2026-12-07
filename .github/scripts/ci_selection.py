@@ -99,7 +99,7 @@ PLATFORM_INPUTS = (
     "native/Cargo.toml", "native/Cargo.lock", "native/build.rs", "native/rust-toolchain.toml",
     "native/ci/*", ".github/workflows/native-rust.yml", "install.sh", "install.ps1",
     "scripts/package_native.py", "scripts/collect_rust_licenses.py", "scripts/native-licenses/*",
-    "scripts/install_native.sh", "scripts/native_runtime.sh",
+    "scripts/install_native.sh", "scripts/native_runtime.sh", "scripts/native_path.sh",
     "scripts/reasoning/native/*", "scripts/reasoning/build_runtime.py",
     "scripts/reasoning/third_party/*", ".github/workflows/reasoning-runtime.yml",
     ".github/workflows/reasoning-target.yml", ".claude-plugin/*", ".codex-plugin/*",

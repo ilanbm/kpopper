@@ -23,6 +23,7 @@ const CAPTURE_BLOCKER_MAX: usize = 512;
 pub struct Store {
     /// Private SQLite file path, exposed for native runtime diagnostics.
     pub path: PathBuf,
+    pub(crate) record: PathBuf,
     writer_lock: PathBuf,
 }
 
@@ -45,7 +46,7 @@ pub(crate) struct FirstCapture {
 pub(crate) const CAPACITY_BLOCKER: &str =
     "inbox capacity reached; captured prefix retained, drain pending events";
 
-struct WriterLock(File);
+pub(crate) struct WriterLock(File);
 impl WriterLock {
     fn try_acquire(path: &Path) -> Result<Option<Self>> {
         secure_file(path)?;
@@ -179,6 +180,7 @@ impl Store {
         secure_file(&path)?;
         let store = Self {
             path,
+            record: layout.record,
             writer_lock: dir.join("writer.lock"),
         };
         let _ = store.connect()?;
@@ -191,6 +193,7 @@ impl Store {
         secure_file(&path)?;
         let s = Self {
             path,
+            record: layout.record,
             writer_lock: dir.join("writer.lock"),
         };
         if initialize {
@@ -369,6 +372,30 @@ impl Store {
     fn try_writer(&self) -> Result<Option<WriterLock>> {
         WriterLock::try_acquire(&self.writer_lock)
     }
+    fn bounded_lock(path: &Path) -> Result<WriterLock> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(lock) = WriterLock::try_acquire(path)? {
+                return Ok(lock);
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(Error(
+                    "observer_writer_busy: verify the existing receipt before retry".into(),
+                ));
+            }
+            thread::sleep(left.min(Duration::from_millis(10)));
+        }
+    }
+
+    pub(crate) fn foreground_writer(&self) -> Result<WriterLock> {
+        Self::bounded_lock(&self.writer_lock)
+    }
+
+    pub(crate) fn publication_fence(&self) -> Result<WriterLock> {
+        Self::bounded_lock(&self.writer_lock.with_file_name("publication.lock"))
+    }
+
     fn writer_with_retry(&self) -> Result<Option<WriterLock>> {
         let deadline = std::time::Instant::now() + Duration::from_millis(250);
         loop {
@@ -384,6 +411,7 @@ impl Store {
     }
 
     pub fn enable(&self, authority_ref: &str) -> Result<()> {
+        let _fence = self.publication_fence()?;
         C::check(
             !authority_ref.trim().is_empty() && authority_ref.len() <= 2048,
             "invalid authority reference",
@@ -451,6 +479,7 @@ impl Store {
     }
 
     pub fn disable(&self) -> Result<()> {
+        let _fence = self.publication_fence()?;
         let mut c = self.connect()?;
         let tx = sql(c.transaction_with_behavior(TransactionBehavior::Immediate))?;
         let was_enabled: i64 = sql(tx.query_row(

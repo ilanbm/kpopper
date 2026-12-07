@@ -493,12 +493,14 @@ pub(super) fn run(
                 .with_guard(&ctx.guard()?)?;
             let (before_graph, after_graph, _) = verify(&ctx, report, event, &prepared, runtime)?;
             expected_graphs = (before_graph, after_graph);
+            probe("will_publish")?;
             save(
                 &ctx.journal(event),
                 &journal(&prepared, &expected_graphs, "prepared", &attribution)?,
             )?;
             probe("prepared")?;
         }
+        probe("will_publish")?;
         publish(
             &ctx,
             report,

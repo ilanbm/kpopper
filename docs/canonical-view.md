@@ -1,6 +1,6 @@
 # Canonical graph views
 
-Codex opens this view by default. Start with the [upgrade guide](context-upgrade.md)
+Codex supplies the checked reader at startup. Request this view when the task needs the broader record. Start with the [upgrade guide](context-upgrade.md)
 for settings and compatibility, or follow a complete [conversation](session-lifecycle.md).
 
 `session view` reads one checked graph through the same semantic schema
@@ -192,7 +192,7 @@ exact read arguments, revision, scope, byte hash and tool-output allowance.
 It selects the full view when it fits, otherwise the broad view. Reuse inline
 bodies for grounding; use the route to focus, expand or recover missing output.
 
-Codex startup selects `checked-text-tagged` (wire v4) by default. Set
+The explicit Codex canonical opener selects `checked-text-tagged` (wire v4) by default. Set
 `KPOPPER_CANONICAL_VIEW=0` for a process-level opt-out, or run
 `kpop session disable` for a durable project opt-out. `kpop session enable`
 re-enables the configured opening with a 1,000-token budget unless `--tokens`

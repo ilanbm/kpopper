@@ -5,48 +5,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/session_open.sh\" --host codex"
-          },
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/ingestion_hook.sh\" codex start",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" \"watch_hook.py\" codex start",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" \"ground_hook.py\" codex start",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/session_gate.sh\" --host codex --context SessionStart",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
-            "timeout": 10,
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" codex-event SessionStart",
+            "timeout": 3,
             "additionalContextLimit": 1800
           }
         ]
@@ -58,8 +18,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
-            "timeout": 5
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" codex-event PreToolUse",
+            "timeout": 3
           }
         ]
       }
@@ -69,66 +29,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/ingestion_hook.sh\" codex wait",
-            "async": true,
-            "timeout": 130
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" \"followups_hook.py\"",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" \"watch_hook.py\" codex wait",
-            "timeout": 130,
-            "async": true
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" \"ground_hook.py\" codex read",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" \"continuation_hook.py\" codex",
-            "timeout": 10,
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" codex-event PostToolUse",
+            "timeout": 3,
             "additionalContextLimit": 0
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/session_gate.sh\" --host codex --context PostToolUse",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
-            "timeout": 10,
-            "additionalContextLimit": 1800
           }
         ]
       }
@@ -138,56 +41,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/ingestion_hook.sh\" codex wait",
-            "async": true,
-            "timeout": 130
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" \"watch_hook.py\" codex wait",
-            "timeout": 130,
-            "async": true
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" \"ground_hook.py\" codex prompt",
-            "timeout": 15
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/session_gate.sh\" --host codex --context UserPromptSubmit"
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" \"continuation_hook.py\" codex",
-            "timeout": 15,
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" codex-event UserPromptSubmit",
+            "timeout": 3,
             "additionalContextLimit": 0
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
-            "timeout": 10,
-            "additionalContextLimit": 1800
           }
         ]
       }
@@ -197,18 +53,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" \"continuation_hook.py\" codex",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
-            "timeout": 10,
-            "additionalContextLimit": 1800
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" codex-event Stop",
+            "timeout": 3
           }
         ]
       }
@@ -218,18 +64,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" \"continuation_hook.py\" codex",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
-            "timeout": 10,
-            "additionalContextLimit": 1800
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" codex-event PreCompact",
+            "timeout": 3
           }
         ]
       }
@@ -239,27 +75,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" \"continuation_hook.py\" codex",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/session_gate.sh\" --host codex --context PostCompact",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
-            "timeout": 10,
-            "additionalContextLimit": 1800
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" codex-event PostCompact",
+            "timeout": 3
           }
         ]
       }
@@ -269,8 +86,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" \"continuation_hook.py\" codex",
-            "timeout": 10
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" codex-event Interrupt",
+            "timeout": 3
           }
         ]
       }
@@ -280,9 +97,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" observer_hook.py",
-            "timeout": 10,
-            "additionalContextLimit": 1800
+            "command": "\"$PLUGIN_ROOT/scripts/hook.sh\" codex-event SessionEnd",
+            "timeout": 3
           }
         ]
       }
