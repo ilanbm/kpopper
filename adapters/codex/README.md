@@ -101,3 +101,8 @@ Codex uses the [native observer](../../docs/native-observer.md) by default when 
 project has a record and the session authorizes knowledge maintenance. The primary
 delegates to a native worker on its own provider and continues its task. Use
 `kpop observer disable` to opt out for the selected record.
+
+On hosts that require an explicit delegation instruction, an owner can select
+the Observer in project instructions using the conditional delegation paragraph
+in `AGENTS.md.snippet`. Its registration appears in `kpop observer status`
+after the host starts the worker. The startup handoff alone is a request.

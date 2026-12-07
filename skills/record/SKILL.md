@@ -1,6 +1,6 @@
 ---
 name: record
-description: "Use when authorized work yields a material finding, decision, measurement, correction or open question. In Codex, follow the authorized bootstrap to spawn one native observer to write and verify. Ordinary lookups and repeated answers need no capture."
+description: "Use when Codex supplies an Observer bootstrap and maintenance is authorized. Delegate once to the native observer named in the handoff. Also use for authorized findings, decisions, measurements and corrections. Routine lookups need no knowledge write."
 ---
 
 # Record
