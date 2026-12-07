@@ -32,13 +32,18 @@ impl Host {
         Self { temp, workspace }
     }
     fn call(&self, args: &[&str], payload: Option<Value>, session: &str) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_kpop"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kpop"));
+        command.env_remove("KPOPPER_NATIVE_RESOURCES");
+        let resources = self.temp.path().join("resources");
+        if resources.is_dir() {
+            command.env("KPOPPER_NATIVE_RESOURCES", resources);
+        }
+        let mut child = command
             .args(["--workspace", self.workspace.to_str().unwrap()])
             .args(args)
             .current_dir(&self.workspace)
             .env("CODEX_HOME", self.temp.path().join("host"))
             .env("KPOPPER_PROJECTS_DIR", self.temp.path().join("projects"))
-            .env("KPOPPER_NATIVE_RESOURCES", self.temp.path().join("resources"))
             .env("KPOPPER_NATIVE_CACHE", self.temp.path().join("cache"))
             .env("XDG_STATE_HOME", self.temp.path().join("private"))
             .env("TMPDIR", self.temp.path().join("tmp"))
@@ -103,7 +108,11 @@ impl Host {
         let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../scripts/reasoning/native")
             .join(format!("{platform}.kpopper-runtime"));
-        fs::copy(source, resources.join("reasoning").join(format!("{platform}.zip"))).unwrap();
+        fs::copy(
+            source,
+            resources.join("reasoning").join(format!("{platform}.zip")),
+        )
+        .unwrap();
         resources
     }
 }
