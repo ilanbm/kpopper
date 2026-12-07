@@ -5,11 +5,11 @@ use serde_json::{Value, json};
 const PREVIEW_BYTES: usize = 512;
 const MAX_PAGE_BYTES: usize = 8192;
 
-pub(super) fn render(claim: &C::Claim, compact: bool) -> Result<Value> {
+pub(super) fn render(claim: &C::Claim, compact: bool, preview_messages: bool) -> Result<Value> {
     let mut value = serde_json::to_value(claim)?;
     if compact {
         for (index, event) in claim.events.iter().enumerate() {
-            if event.role == "tool" && event.text.len() > PREVIEW_BYTES {
+            if (event.role == "tool" || preview_messages) && event.text.len() > PREVIEW_BYTES {
                 let end = event.text.floor_char_boundary(PREVIEW_BYTES);
                 let fields = value["events"][index]
                     .as_object_mut()

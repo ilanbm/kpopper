@@ -58,6 +58,9 @@ pub struct Status {
 }
 #[derive(Clone, Debug, Args)]
 pub struct Register {
+    /// Return the verified registration, generation and state.
+    #[arg(long)]
+    pub compact: bool,
     /// Existing user or project maintenance authority delegated to this primary session.
     #[arg(long)]
     pub authority_ref: Option<String>,
@@ -86,6 +89,9 @@ pub struct ClaimArgs {
     /// Preview long tool results. The private claim retains their complete captured text.
     #[arg(long)]
     pub compact: bool,
+    /// Also preview long user and assistant messages in a compact claim.
+    #[arg(long, requires = "compact")]
+    pub preview_messages: bool,
 }
 #[derive(Clone, Debug, Args)]
 pub struct ReadArgs {
@@ -677,13 +683,18 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
                 &a.primary,
                 &binding_path,
             )?;
-            serde_json::to_value(store.register_with_authority(
+            let status = store.register_with_authority(
                 &a.primary,
                 proof.registration,
                 a.authority_ref.as_deref(),
                 initial.as_ref(),
                 named_worker,
-            )?)?
+            )?;
+            if a.compact {
+                json!({"state":status.state, "generation":status.generation, "registration":status.registration})
+            } else {
+                serde_json::to_value(status)?
+            }
         }
         Command::Claim(a) => {
             C::check(
@@ -697,7 +708,7 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
                 let mut path = selected.path.clone();
                 path.set_file_name(format!("claim-{}.json", c.token));
                 private_json(&path, &serde_json::to_value(c)?)?;
-                json!({"claim":claim_view::render(c, a.compact)?,"claim_file":path})
+                json!({"claim":claim_view::render(c, a.compact, a.preview_messages)?,"claim_file":path})
             } else {
                 json!({"claim":null})
             }

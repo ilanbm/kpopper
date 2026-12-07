@@ -32,6 +32,8 @@ The CLI returns JSON with `schema: observer/v1` and the command result under `va
 
 The bootstrap hands the worker responsibility for the write and its verification. When Codex returns the observer's native handle, the spawn result carries a one-time reminder that the hooks deliver later evidence automatically. The primary continues its foreground task and can finish before the worker. Routine registration, success and receipts stay quiet. Missing observer with recoverable pending events produces a bootstrap notice. Blockers or findings that need attention use the existing delivery route; notices do not include source snippets and are deduplicated by fingerprint/epoch.
 
+The default worker uses `observer claim --compact --preview-messages` to preview long user, assistant and tool messages. Each preview is at most 512 UTF-8 bytes. The original captured text remains available to the checked claim reader. `observer register --compact` reports the verified registration, its generation and state. This receipt identifies the end of initial setup for measurement.
+
 A compact claim keeps user and assistant messages intact and previews long tool results. Use `observer read --claim-file CLAIM_FILE --event-id ID` to page through the sanitized captured text, or add `--find LITERAL` to locate an exact passage. Offsets refer to UTF-8 bytes within that event. The source range and digest identify its original transcript row. Continue with `next_offset` for pages or `next_match_offset` for further occurrences. The `truncated` flag describes the capture limit. Reads preserve events and write receipts. A failed attestation revokes the worker registration and its claim.
 
 For an enabled record, a Codex pre-tool hook declines a direct message from the primary to its healthy, attested observer. The original conversation and tool results already reach its inbox. A worker records `needs_primary` before requesting an answer. Replies to actionable requests, other agents, status queries, and calls with an unverified target follow the host's usual routing. A write holding the shared writer lock can proceed quietly. A request for the primary from this session remains replyable while another writer owns the lock. Historical capture gaps remain visible in status; current capture failures allow normal contact.
@@ -39,6 +41,19 @@ For an enabled record, a Codex pre-tool hook declines a direct message from the 
 `observer submit --compact` shortens the applied reply by omitting its embedded mutation proof body. The source and receipt identifiers and diagnostics remain in the reply. The writer keeps the complete receipt for `kpop ingest status --event-id ID`, using the raw `value.receipt.event_id` from the submit reply. Non-applied replies keep their full detail.
 
 The Codex dispatcher leaves routine receipts with the registered Observer.
+
+### Measure startup and ongoing worker usage
+
+For a local trial, save the JSON from `kpop observer status --primary PRIMARY`
+while the worker is registered. Pass that status and the native child rollout
+to `python3 native/ci/codex_observer_usage.py --status STATUS.json --rollout CHILD.jsonl`.
+The report pairs native per-response meters with the first verified registration.
+Setup includes the request that issued that registration. Subsequent claim analysis,
+idle processing and any re-registration count toward ongoing work. A request that
+also classifies or submits work goes in the ongoing total. Cached input is reported
+as part of input. Observe the worker through its final activity to measure the
+complete cost. The tool reports aggregate counts and identifies an unavailable
+boundary when a receipt or meter cannot be assigned.
 Set `KPOPPER_FOREGROUND_FALLBACK=0` to suppress automatic foreground publication
 hints during a rollout. Explicit reads and writes retain their own authority.
 A competing explicit write can wait up to five seconds for the Observer writer.
