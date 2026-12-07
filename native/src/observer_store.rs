@@ -513,6 +513,88 @@ impl Store {
         Ok(self.retention_route(primary)? == RetentionRoute::Observer)
     }
 
+    fn pending_launch(
+        &self,
+        tx: &Transaction<'_>,
+        primary: &str,
+        live: Option<&C::Cursor>,
+    ) -> Result<Option<(String, i64)>> {
+        let row: Option<(i64, i64, String)> = sql(tx.query_row(
+            "SELECT s.generation,s.capture_generation,s.cursor_json FROM sessions s CROSS JOIN settings cfg
+             WHERE cfg.singleton=1 AND cfg.enabled=1 AND s.primary_id=?1 AND s.activation_required=0
+               AND s.cursor_json IS NOT NULL AND s.registration_json IS NULL
+               AND s.capture_blocked_cursor_json IS NULL
+               AND coalesce(s.blocker,'')<>'observer_attestation_failed'
+               AND substr(coalesce(s.blocker,''),1,length(?2))<>?2",
+            params![primary, CAPTURE_BLOCKER_PREFIX], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional())?;
+        let Some((generation, capture_generation, raw)) = row else {
+            return Ok(None);
+        };
+        let cursor: C::Cursor = serde_json::from_str(&raw)?;
+        if live.is_some_and(|c| {
+            c.source_path != cursor.source_path || c.source_identity != cursor.source_identity
+        }) {
+            return Ok(None);
+        }
+        let Some(record) = self.record.to_str() else {
+            return Ok(None);
+        };
+        let domain = json!([
+            "codex-observer-launch/v1",
+            primary,
+            record,
+            generation,
+            capture_generation,
+            cursor.source_identity
+        ]);
+        let hash = crate::identity::sha256(domain.to_string().as_bytes());
+        Ok(Some((
+            format!("kpopper_observer_{}", &hash[..24]),
+            generation,
+        )))
+    }
+
+    pub(crate) fn bootstrap_task_name(&self, primary: &str) -> Result<Option<String>> {
+        let mut c = self.connect()?;
+        let tx = sql(c.transaction())?;
+        let launch = self.pending_launch(&tx, primary, None)?;
+        sql(tx.commit())?;
+        Ok(launch.map(|(name, _)| name))
+    }
+
+    /// A generation gets one host launch. Only the later native registration grants capture.
+    pub(crate) fn reserve_bootstrap_launch(
+        &self,
+        primary: &str,
+        name: &str,
+        live: &C::Cursor,
+    ) -> Result<bool> {
+        let mut c = self.connect()?;
+        sql(c.busy_timeout(Duration::from_millis(100)))?;
+        let tx = sql(c.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let Some((expected, generation)) = self.pending_launch(&tx, primary, Some(live))? else {
+            return Ok(false);
+        };
+        if name != expected {
+            return Ok(false);
+        }
+        let fingerprint = crate::identity::sha256(name.as_bytes());
+        let inserted = sql(tx.execute(
+            "INSERT OR IGNORE INTO notices(primary_id,generation,fingerprint,offered_at)
+             SELECT ?1,?2,?3,?4 WHERE EXISTS (SELECT 1 FROM notices WHERE primary_id=?1
+                 AND generation=0 AND fingerprint=?5)",
+            params![
+                primary,
+                generation,
+                fingerprint,
+                now(),
+                C::bootstrap_notice_fingerprint()
+            ],
+        ))?;
+        sql(tx.commit())?;
+        Ok(inserted == 1)
+    }
+
     pub(crate) fn retention_route(&self, primary: &str) -> Result<RetentionRoute> {
         C::check(C::valid_id(primary), "invalid primary id")?;
         let c = self.connect()?;
@@ -2205,6 +2287,14 @@ impl Store {
                 r.observer_id == observer,
                 "observer release identity mismatch",
             )?;
+        } else if let Some((name, epoch)) = self.pending_launch(&tx, primary, None)? {
+            // Explicit release after a confirmed failed host launch permits a new
+            // handoff. Registered workers retain the ordinary release behavior.
+            sql(tx.execute(
+                "DELETE FROM notices WHERE primary_id=?1 AND generation=0 AND fingerprint=?2
+                 AND EXISTS (SELECT 1 FROM notices r WHERE r.primary_id=?1
+                   AND r.generation=?3 AND r.fingerprint=?4)",
+                params![primary,C::bootstrap_notice_fingerprint(),epoch,crate::identity::sha256(name.as_bytes())]))?;
         }
         sql(tx.execute("UPDATE sessions SET registration_json=NULL,registration_until=NULL,claim_observer=NULL,claim_generation=NULL,claim_token=NULL,claim_until=NULL,claim_events_json=NULL,generation=?1 WHERE primary_id=?2",params![(generation+1) as i64,primary]))?;
         let st = self.status_tx(&tx, primary)?;

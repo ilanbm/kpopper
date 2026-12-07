@@ -187,6 +187,177 @@ fn child_and_mismatched_events_cannot_create_a_workspace_binding() {
     assert!(other.stdout.is_empty());
     assert!(!h.temp.path().join("tmp/kpopper-view-child").exists());
 }
+
+#[test]
+fn native_spawn_profile_is_bound_to_the_issued_handoff() {
+    let h = Host::new();
+    let sid = "profile-session";
+    let directory = h.temp.path().join("host/sessions");
+    fs::create_dir_all(&directory).unwrap();
+    let transcript = directory.join("rollout-profile-session.jsonl");
+    fs::write(
+        &transcript,
+        format!(
+            "{}\n",
+            json!({"type":"session_meta","payload":
+        {"id":sid,"source":"cli","model_provider":"fixture"}})
+        ),
+    )
+    .unwrap();
+    let opening = h.event(
+        "SessionStart",
+        sid,
+        json!({"source":"startup","transcript_path":transcript}),
+    );
+    let name = opening
+        .split_once("task_name=")
+        .unwrap()
+        .1
+        .split(',')
+        .next()
+        .unwrap();
+    assert!(name.starts_with("kpopper_observer_"), "{opening}");
+    let call = |who: &str, input: Value, path: &std::path::Path| {
+        let body = json!({"hook_event_name":"PreToolUse","session_id":who,"cwd":h.workspace,
+            "tool_name":"collaborationspawn_agent","tool_input":input,"transcript_path":path});
+        let out = h.ok(&["_codex-event", "PreToolUse"], Some(body), who);
+        serde_json::from_str::<Value>(&out).unwrap_or(Value::Null)
+    };
+    let arguments = json!({"task_name":name,"message":"opaque host data","fork_turns":"none"});
+    let key = kpop_native::identity::sha256(
+        h.record()
+            .canonicalize()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .as_bytes(),
+    );
+    let state_dir = h.temp.path().join("private/kpopper/ingestion").join(key);
+    let store =
+        kpop_native::observer_store::Store::existing(&h.record(), Some(&state_dir), &h.workspace)
+            .unwrap()
+            .unwrap();
+    store
+        .capture_blocker(sid, Some("unavailable fixture source"))
+        .unwrap();
+    assert_eq!(
+        call(sid, arguments.clone(), &transcript)["hookSpecificOutput"]["permissionDecision"],
+        "deny"
+    );
+    store.capture_blocker(sid, None).unwrap();
+    let db = rusqlite::Connection::open(&store.path).unwrap();
+    db.execute(
+        "UPDATE sessions SET blocker='observer_attestation_failed' WHERE primary_id=?1",
+        [sid],
+    )
+    .unwrap();
+    assert_eq!(
+        call(sid, arguments.clone(), &transcript)["hookSpecificOutput"]["permissionDecision"],
+        "deny"
+    );
+    db.execute(
+        "UPDATE sessions SET blocker=NULL WHERE primary_id=?1",
+        [sid],
+    )
+    .unwrap();
+    let mut other = arguments.clone();
+    other["task_name"] = json!("observer");
+    assert!(call(sid, other, &transcript).is_null());
+    let mut conflict = arguments.clone();
+    conflict["reasoning_effort"] = json!("low");
+    assert_eq!(
+        call(sid, conflict, &transcript)["hookSpecificOutput"]["permissionDecision"],
+        "deny"
+    );
+    assert_eq!(
+        call("other-session", arguments.clone(), &transcript)["hookSpecificOutput"]["permissionDecision"],
+        "deny"
+    );
+    assert_eq!(
+        call(sid, arguments.clone(), &h.record())["hookSpecificOutput"]["permissionDecision"],
+        "deny"
+    );
+    let original = transcript.with_extension("retained");
+    fs::rename(&transcript, &original).unwrap();
+    fs::copy(&original, &transcript).unwrap();
+    assert_eq!(
+        call(sid, arguments.clone(), &transcript)["hookSpecificOutput"]["permissionDecision"],
+        "deny"
+    );
+    fs::remove_file(&transcript).unwrap();
+    fs::rename(original, &transcript).unwrap();
+    let pair = std::thread::scope(|scope| {
+        let first = scope.spawn(|| call(sid, arguments.clone(), &transcript));
+        [
+            call(sid, arguments.clone(), &transcript),
+            first.join().unwrap(),
+        ]
+    });
+    assert_eq!(
+        pair.iter()
+            .filter(|r| r["hookSpecificOutput"]["permissionDecision"] == "allow")
+            .count(),
+        1
+    );
+    assert_eq!(
+        pair.iter()
+            .filter(|r| r["hookSpecificOutput"]["permissionDecision"] == "deny")
+            .count(),
+        1
+    );
+    let routed = pair
+        .iter()
+        .find(|r| r["hookSpecificOutput"]["permissionDecision"] == "allow")
+        .unwrap();
+    let output = &routed["hookSpecificOutput"];
+    assert_eq!(output["permissionDecision"], "allow");
+    assert_eq!(
+        output["updatedInput"],
+        json!({"task_name":"observer","message":"opaque host data",
+        "fork_turns":"none","model":"gpt-6-luna","agent_type":"worker","reasoning_effort":"high"})
+    );
+
+    h.ok(
+        &[
+            "observer",
+            "release",
+            "--primary",
+            sid,
+            "--observer",
+            "observer",
+        ],
+        None,
+        sid,
+    );
+    let retry = h.event(
+        "UserPromptSubmit",
+        sid,
+        json!({"prompt":"continue","transcript_path":transcript}),
+    );
+    let new_name = retry
+        .split_once("task_name=")
+        .unwrap()
+        .1
+        .split(',')
+        .next()
+        .unwrap();
+    assert_ne!(new_name, name);
+    assert_eq!(
+        call(sid, arguments.clone(), &transcript)["hookSpecificOutput"]["permissionDecision"],
+        "deny"
+    );
+    let mut new_arguments = arguments.clone();
+    new_arguments["task_name"] = json!(new_name);
+    assert_eq!(
+        call(sid, new_arguments, &transcript)["hookSpecificOutput"]["permissionDecision"],
+        "allow"
+    );
+    h.disable();
+    assert_eq!(
+        call(sid, arguments, &transcript)["hookSpecificOutput"]["permissionDecision"],
+        "deny"
+    );
+}
 fn delivered_ids(notice: &str) -> (String, Vec<String>) {
     let first = notice
         .lines()

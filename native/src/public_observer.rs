@@ -1102,7 +1102,12 @@ fn hook_impl(payload: &Value, cwd: &Path, bound_record: Option<&Path>) -> Output
     }
     let gap = store.capture_gap(primary).ok().flatten();
     let gap_message = "Native observer reactivation excluded transcript beyond the saved capture cursor. The excluded span may include uncaptured enabled-session data as well as the disabled interval. Inspect observer status capture_gap for the source identities and offsets; retention is incomplete for that span.";
-    if status.bootstrap_required {
+    let launch = if status.bootstrap_required && bound_record.is_some() {
+        store.bootstrap_task_name(primary).ok().flatten()
+    } else {
+        None
+    };
+    if status.bootstrap_required && (bound_record.is_none() || launch.is_some()) {
         if store
             .offer_notice(
                 primary,
@@ -1117,8 +1122,8 @@ fn hook_impl(payload: &Value, cwd: &Path, bound_record: Option<&Path>) -> Output
                 .and_then(|path| path.canonicalize().ok().or(Some(path)))
                 .map(|path| path.display().to_string())
                 .unwrap_or_else(|| "the running kpop executable path".into());
-            let mut message = if bound_record.is_some() {
-                format!("For authorized maintenance, call the native spawn_agent tool once now: task_name=observer, agent_type=worker, model=gpt-6-luna, reasoning_effort=high, fork_turns=none. In its message give primary {primary}, workspace, authority reference and scope since bootstrap, executable {executable:?} and guide {guide:?}. Use the same provider. The worker must register, capture and verify. Continue the foreground task after spawn. If unavailable, follow existing authority in the primary.")
+            let mut message = if let Some(task) = launch {
+                format!("For authorized maintenance, call the native spawn_agent tool once now: task_name={task}, agent_type=worker, model=gpt-6-luna, reasoning_effort=high, fork_turns=none. In its message give primary {primary}, workspace, authority reference and scope since bootstrap, executable {executable:?} and guide {guide:?}. Use the same provider. The worker must register, capture and verify. Continue the foreground task after spawn. If unavailable, follow existing authority in the primary.")
             } else { format!(
                 "Codex delegates knowledge maintenance to a native observer by default. \
                  If the current user or project instructions do not authorize maintenance, continue the task without starting a worker. \

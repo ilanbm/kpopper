@@ -5,6 +5,9 @@
 - Codex invokes one native dispatcher at each of nine lifecycle events. The
   opening supplies a bounded checked-reader handle. Stored decisions and broad
   views can be read on demand.
+- Authorized Observer startup uses a session-bound handoff to select the native
+  worker profile. A compact claim can page long messages. Local usage reports
+  separate initial registration from subsequent work.
 - Pending ingestion notices are offered at prompt and tool boundaries. An
   explicit per-recipient receipt can confirm notice IDs across compaction.
 

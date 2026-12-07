@@ -244,7 +244,8 @@ class Manifests(unittest.TestCase):
         for rel in ('adapters/codex/plugin-hooks.json', 'adapters/codex/hooks.json'):
             hooks = json.loads((ROOT / rel).read_text())['hooks']
             matcher = re.compile(hooks['PreToolUse'][0]['matcher'])
-            for name in ('collaborationsend_message', 'collaboration.send_message', 'send_message'):
+            for name in ('collaborationsend_message', 'collaboration.send_message', 'send_message',
+                         'collaborationspawn_agent', 'collaboration.spawn_agent', 'spawn_agent', 'Agent'):
                 self.assertIsNotNone(matcher.fullmatch(name))
             self.assertIsNone(matcher.search('list_agents'))
             self.assertEqual(hooks['SessionStart'][0]['hooks'][0]['additionalContextLimit'], 1800)

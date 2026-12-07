@@ -24,7 +24,7 @@ based on the current conversation can proceed directly.
 |---|---|
 | SessionStart | Establish the workspace, checked reader and authorized Observer bootstrap. |
 | UserPromptSubmit | Refresh an active checked read and deliver pending diagnostics and notices. |
-| PreToolUse | Route supported messages to a healthy Observer and preserve actionable requests. |
+| PreToolUse | Resolve a requested Observer launch and route supported messages to its registered worker. |
 | PostToolUse | Capture authorized evidence, deliver managed frames, and check due notices. |
 | Stop | Passively confirm the completed answer and capture the final evidence. |
 | PreCompact, PostCompact, Interrupt | Invalidate transient continuation state. |
@@ -104,5 +104,9 @@ delegates to a native worker on its own provider and continues its task. Use
 
 On hosts that require an explicit delegation instruction, an owner can select
 the Observer in project instructions using the conditional delegation paragraph
-in `AGENTS.md.snippet`. Its registration appears in `kpop observer status`
+in `AGENTS.md.snippet`. The packaged hook supplies a session-specific launch
+name. On a matching spawn, Codex resolves it to `observer` and fills missing
+worker, model, effort and fresh-context arguments. The handle binds to the
+current primary, record, transcript and registration generation. Its
+registration appears in `kpop observer status`
 after the host starts the worker. The startup handoff alone is a request.

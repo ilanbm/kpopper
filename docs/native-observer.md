@@ -42,6 +42,26 @@ For an enabled record, a Codex pre-tool hook declines a direct message from the 
 
 The Codex dispatcher leaves routine receipts with the registered Observer.
 
+Set `KPOPPER_FOREGROUND_FALLBACK=0` to suppress automatic foreground publication
+hints during a rollout. Explicit reads and writes retain their own authority.
+A competing explicit write can wait up to five seconds for the Observer writer.
+If the writer is busy, check the original event receipt before retrying.
+Publication rechecks the active claim under a final fence shared with record
+opt-out, after the expensive preparation step. An uncertain result stays
+recoverable through the original submission.
+
+### Start the authorized native worker
+
+The Codex opening can issue a session-specific launch name. Use it as the
+`task_name` for the requested spawn. The PreToolUse hook supplies missing
+profile fields and resolves the name to the native `observer` task. A stale
+handle or a conflicting explicit profile produces a routing diagnostic. The
+normal registration still verifies the actual worker, provider and authority.
+One host launch is reserved atomically per handoff. If the host confirms it
+created no child, `kpop observer release --primary PRIMARY --observer observer`
+releases that failed reservation and permits a new handoff. An uncertain launch
+stays reserved while its outcome is checked.
+
 ### Measure startup and ongoing worker usage
 
 For a local trial, save the JSON from `kpop observer status --primary PRIMARY`
@@ -57,13 +77,6 @@ boundary when a receipt or meter cannot be assigned.
 Add `--quiet-budget 6000` for the six-message quiet trial. An overrun or an
 unavailable split exits unsuccessfully. A within-budget observation covers the
 recorded usage through the last response meter.
-Set `KPOPPER_FOREGROUND_FALLBACK=0` to suppress automatic foreground publication
-hints during a rollout. Explicit reads and writes retain their own authority.
-A competing explicit write can wait up to five seconds for the Observer writer.
-If the writer is busy, check the original event receipt before retrying.
-Publication rechecks the active claim under a final fence shared with record
-opt-out, after the expensive preparation step. An uncertain result stays
-recoverable through the original submission.
 
 ## Time, recovery and pending work
 

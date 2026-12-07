@@ -1,4 +1,5 @@
 //! One Codex command per lifecycle boundary. Checked graph work is demand-driven.
+mod spawn;
 use crate::{
     Error, Result, host_hooks::Output, public_session, public_workspace, source_capture::ReadMode,
 };
@@ -339,7 +340,12 @@ impl Reply {
             }
             if let Some(bootstrap) = bootstrap {
                 let used = parts.iter().map(|s| s.len() + 1).sum::<usize>() + RECOVERY.len() + 1;
-                let short = "If maintenance is authorized, use the installed record skill to spawn one observer (gpt-6-luna, high, fresh context, same provider) and continue the foreground task.";
+                let short = bootstrap
+                    .split_once(". In its message")
+                    .map(|(head, _)| head)
+                    .unwrap_or(
+                        "Use the installed record skill for the authorized Observer handoff.",
+                    );
                 if used + bootstrap.len() <= MAX {
                     parts.push(bootstrap);
                 } else if used + short.len() <= MAX {
@@ -440,6 +446,9 @@ pub fn dispatch(event: &str, payload: &Value) -> Result<Output> {
     }) {
         Ok(location) => location,
         Err(e) => {
+            if event == "PreToolUse" && spawn::handle(payload).is_some() {
+                return Ok(spawn::unavailable());
+            }
             if event == "SessionStart" || event == "UserPromptSubmit" {
                 let reader = json!({"command":[std::env::current_exe()?,"--workspace",cwd],"environment":{"KPOPPER_AGENT_SESSION":sid},"profile":"native-public/v1","workspace":cwd});
                 reply.add(Ok(format!("The record binding is unavailable ({e}). Use where to inspect it before a checked read.\nKPOPPER_AGENT_CONTEXT {reader}")));
@@ -447,6 +456,12 @@ pub fn dispatch(event: &str, payload: &Value) -> Result<Output> {
             return Ok(reply.finish(event));
         }
     };
+    if event == "PreToolUse"
+        && let Some(name) = spawn::handle(payload)
+    {
+        return Ok(spawn::route(payload, name, sid, &cwd, &location)
+            .unwrap_or_else(|_| spawn::unavailable()));
+    }
     if location.status == "found" {
         let observer = crate::public_observer::dispatcher_hook(payload, &cwd, &location.record);
         if event == "PreToolUse" {

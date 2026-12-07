@@ -2,7 +2,7 @@
 
 When this project authorizes knowledge maintenance and the installed kpopper
 startup hook requests its native Observer, call `spawn_agent` immediately.
-Pass `task_name="observer"`, `agent_type="worker"`, `model="gpt-6-luna"`,
+Pass the exact `task_name` supplied by the handoff, `agent_type="worker"`, `model="gpt-6-luna"`,
 `reasoning_effort="high"` and `fork_turns="none"` in the call. The worker uses
 the primary's provider and the scope in the handoff. Keep the user's read,
 write and sharing limits. With the Observer disabled, continue in the foreground.

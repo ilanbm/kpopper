@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import statistics
 import subprocess
@@ -88,7 +89,7 @@ def replay(binary, state, samples, env=None):
                 'turn_id': 'one', 'transcript_path': str(primary), 'prompt': 'Repeat the version.',
                 'tool_name': 'Read', 'tool_response': 'pinned'}
         last_renewal = time.monotonic()
-        def event(name):
+        def event(name, fields=None):
             nonlocal last_renewal
             if register_args and time.monotonic() - last_renewal >= 45:
                 invoke(register_args)
@@ -96,6 +97,8 @@ def replay(binary, state, samples, env=None):
             payload = dict(base, hook_event_name=name)
             if name == 'PreToolUse':
                 payload.update(tool_name='collaborationsend_message', tool_input={'target':'/root/other'})
+            if fields:
+                payload.update(fields)
             start = time.perf_counter_ns()
             run = subprocess.run([*launcher, name], cwd=project, env=environment,
                                  input=json.dumps(payload), capture_output=True, text=True,
@@ -147,12 +150,35 @@ def replay(binary, state, samples, env=None):
                     raise RuntimeError('changed receipt was lost')
                 times.append(ms)
             changed = {'n':len(times), 'p95_ms':round(percentile(times,.95),3)}
+        launch = None
         if register_args:
             status = json.loads(invoke(['observer', 'status', '--primary', 'primary']))['value']
             if status['state'] != 'active' or status['registration']['observer_id'] != 'observer':
                 raise RuntimeError('fixture Observer lost its registration')
+            times = []
+            expected = {'task_name':'observer', 'message':'opaque worker message', 'agent_type':'worker',
+                        'model':'gpt-6-luna', 'reasoning_effort':'high', 'fork_turns':'none'}
+            for i in range(samples):
+                sid = f'awaiting-{i}'
+                awaiting = sessions / f'rollout-{sid}.jsonl'
+                awaiting.write_text(json.dumps({'type':'session_meta','payload':{
+                    'id':sid,'model_provider':'fixture','source':'cli'}}) + '\n')
+                scope = {'session_id':sid, 'transcript_path':str(awaiting)}
+                handoff, _ = event('SessionStart', scope)
+                note = json.loads(handoff)['hookSpecificOutput']['additionalContext']
+                name = re.search(r'\btask_name=(kpopper_observer_[a-f0-9]{24}),', note)
+                if not name:
+                    raise RuntimeError('the new session did not receive its scoped launch handle')
+                fields = dict(scope, tool_name='collaborationspawn_agent',
+                              tool_input={'task_name':name[1], 'message':'opaque worker message'})
+                body, ms = event('PreToolUse', fields)
+                decision = json.loads(body)['hookSpecificOutput']
+                if decision.get('updatedInput') != expected or decision.get('permissionDecision') != 'allow':
+                    raise RuntimeError('the authorized Observer launch lost its requested native profile')
+                times.append(ms)
+            launch = {'n':len(times), 'p95_ms':round(percentile(times,.95),3), 'max_ms':round(max(times),3)}
         return {'clock':'packaged shell launcher through synchronous completion', 'first_start_ms':round(first,3), 'opening_bytes':len(context.encode()),
-                'quiet':observed, 'changed_prompt':changed}
+                'quiet':observed, 'changed_prompt':changed, 'observer_launch':launch}
 
 
 def verify_budgets(result):
