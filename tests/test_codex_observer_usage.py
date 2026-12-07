@@ -70,3 +70,10 @@ class NativeUsage(unittest.TestCase):
             usage.split_usage([META, meter('a', 60), meter('b', 50)], REG)
         with self.assertRaises(ValueError):
             usage.split_usage([META, meter('a', 60)], dict(REG, parent_id='other'))
+
+    def test_quiet_budget_excludes_setup_and_reports_partial_observation(self):
+        report = {'setup': {'total_tokens': 20000},
+                  'post_registration_observed': {'total_tokens': 6000}}
+        self.assertEqual(usage.quiet_budget(report, 6000)['state'], 'within_observed_usage')
+        self.assertEqual(usage.quiet_budget(report, 5999)['state'], 'exceeded')
+        self.assertEqual(usage.quiet_budget({}, 6000)['state'], 'unavailable')

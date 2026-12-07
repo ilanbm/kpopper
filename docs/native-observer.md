@@ -54,6 +54,9 @@ also classifies or submits work goes in the ongoing total. Cached input is repor
 as part of input. Observe the worker through its final activity to measure the
 complete cost. The tool reports aggregate counts and identifies an unavailable
 boundary when a receipt or meter cannot be assigned.
+Add `--quiet-budget 6000` for the six-message quiet trial. An overrun or an
+unavailable split exits unsuccessfully. A within-budget observation covers the
+recorded usage through the last response meter.
 Set `KPOPPER_FOREGROUND_FALLBACK=0` to suppress automatic foreground publication
 hints during a rollout. Explicit reads and writes retain their own authority.
 A competing explicit write can wait up to five seconds for the Observer writer.

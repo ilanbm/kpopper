@@ -130,11 +130,23 @@ def split_usage(rows, registration):
     return report
 
 
+def quiet_budget(report, limit):
+    if limit < 0:
+        raise ValueError('the quiet-work budget must be nonnegative')
+    work = report.get('post_registration_observed')
+    if work is None:
+        return {'limit': limit, 'state': 'unavailable'}
+    state = 'exceeded' if work['total_tokens'] > limit else 'within_observed_usage'
+    return {'limit': limit, 'observed_tokens': work['total_tokens'], 'state': state}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rollout', type=Path, required=True, help='the native child JSONL on this host')
     parser.add_argument('--status', type=Path, required=True,
                         help='saved JSON from kpop observer status while the child was registered')
+    parser.add_argument('--quiet-budget', type=int,
+                        help='check observed post-registration tokens for a quiet trial')
     args = parser.parse_args()
     try:
         with args.status.open(encoding='utf-8') as stream:
@@ -142,9 +154,13 @@ def main():
         with args.rollout.open(encoding='utf-8') as stream:
             result = split_usage((json.loads(line) for line in stream if line.strip()),
                                  status['value']['registration'])
+        if args.quiet_budget is not None:
+            result['quiet_budget'] = quiet_budget(result, args.quiet_budget)
     except (OSError, KeyError, TypeError, ValueError) as error:
         parser.exit(2, f'Observer usage unavailable: {error}\n')
     print(json.dumps(result, indent=2))
+    if result.get('quiet_budget', {}).get('state') in ('exceeded', 'unavailable'):
+        raise SystemExit(1)
 
 
 if __name__ == '__main__':
