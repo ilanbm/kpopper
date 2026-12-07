@@ -80,7 +80,7 @@ UNREAD = (
 RECORD_JOB = (
     "tests/__init__.py", "tests/test_skills.py", "tests/test_release.py",
     "tests/test_ci_selection.py", "tests/test_ci_release_flow.py", "tests/test_ci_audit.py", "tests/test_native_release_assets.py",
-    "tests/test_native_launcher.py", "tests/test_hook_delivery.py", ".github/requirements-test.txt",
+    "tests/test_native_launcher.py", "tests/test_hook_delivery.py", "tests/test_codex_observer_usage.py", ".github/requirements-test.txt",
     ".github/scripts/release.py", ".github/scripts/publish_release.py",
     ".github/scripts/publish_crate.py", ".github/scripts/native_assets.py",
     ".github/scripts/release_candidate.py", ".github/scripts/publish_source.py", "tests/test_release_candidate.py",
