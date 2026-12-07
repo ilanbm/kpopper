@@ -172,8 +172,11 @@ def main():
     args=parser.parse_args()
     if args.samples < 1: parser.error('samples must be positive')
     binary=args.binary.resolve()
-    result=replay(binary,args.state,args.samples)
-    result.update(state=args.state,binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
+    binary_sha256 = hashlib.sha256(binary.read_bytes()).hexdigest()
+    result = replay(binary, args.state, args.samples)
+    if hashlib.sha256(binary.read_bytes()).hexdigest() != binary_sha256:
+        raise RuntimeError('the native binary changed during qualification')
+    result.update(state=args.state, binary_sha256=binary_sha256)
     args.output.write_text(json.dumps(result,indent=2)+'\n')
     if args.samples >= 1000:
         verify_budgets(result)
