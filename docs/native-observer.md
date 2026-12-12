@@ -99,8 +99,8 @@ also classifies or submits work goes in the ongoing total. Cached input is repor
 as part of input. Observe the worker through its final activity to measure the
 complete cost. The tool reports aggregate counts and identifies an unavailable
 boundary when a receipt or meter cannot be assigned.
-Add `--quiet-budget 6000` for the six-message quiet trial. An overrun or an
-unavailable split exits unsuccessfully. A within-budget observation covers the
+Add `--quiet-budget 6000` for the six-message quiet trial. A pending inbox, a blocker, an
+overrun or an unavailable split exits unsuccessfully. A within-budget observation covers the
 recorded usage through the last response meter.
 
 ## Time, recovery and pending work

@@ -14,7 +14,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^(collaborationsend_message|send_message|collaboration[.]send_message|collaborationspawn_agent|spawn_agent|collaboration[.]spawn_agent|Agent)$",
+        "matcher": "^(collaborationsend_message|send_message|collaboration[.]send_message|collaborationspawn_agent|spawn_agent|collaboration[.]spawn_agent|Agent|followup_task|collaborationfollowup_task|collaboration[.]followup_task)$",
         "hooks": [
           {
             "type": "command",

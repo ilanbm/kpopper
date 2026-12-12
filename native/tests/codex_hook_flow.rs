@@ -849,6 +849,7 @@ fn standby_host(scope: &str, effort: &str, reserved: bool) -> (Host, PathBuf) {
         .split(',')
         .next()
         .unwrap();
+    fs::write(h.temp.path().join("launch-name"), handle).unwrap();
     let arguments = json!({"task_name":handle,"message":"opaque","fork_turns":"none"});
     append_event(
         &primary,
@@ -902,7 +903,7 @@ fn standby_host(scope: &str, effort: &str, reserved: bool) -> (Host, PathBuf) {
     append_event(
         &worker,
         "event_msg",
-        json!({"type":"task_complete","turn_id":"one","last_agent_message":format!("KPOP_READY {handle} {scope} project instruction")}),
+        json!({"type":"task_complete","turn_id":"one","last_agent_message":format!("KPOP_READY {scope} project instruction")}),
     );
     append_event(
         &primary,
@@ -969,6 +970,19 @@ fn a_reserved_standby_worker_can_skip_only_verified_quiet_content() {
     let notice=h.event("UserPromptSubmit","parent",json!({"transcript_path":p,"prompt":"Repeat the previous answer. Correction: the approved budget is now 40."}));
     assert!(notice.contains("followup_task"), "{notice}");
     assert_eq!(standby_status(&h)["pending_events"], 1);
+    let handle = fs::read_to_string(h.temp.path().join("launch-name")).unwrap();
+    let resume = |target: &str| {
+        h.ok(&["_codex-event","PreToolUse"],Some(json!({
+        "hook_event_name":"PreToolUse","session_id":"parent","cwd":h.workspace,
+        "transcript_path":p,"tool_name":"collaborationfollowup_task","tool_input":{"target":target,"message":"opaque"}})),"parent")
+    };
+    assert!(resume("unrelated").is_empty());
+    assert!(resume("kpopper_observer_unissued").is_empty());
+    let resumed: Value = serde_json::from_str(&resume(&handle)).unwrap();
+    assert_eq!(
+        resumed["hookSpecificOutput"]["updatedInput"],
+        json!({"target":"/root/observer","message":"opaque"})
+    );
     let claim = h.ok(
         &[
             "observer",
@@ -985,6 +999,98 @@ fn a_reserved_standby_worker_can_skip_only_verified_quiet_content() {
     );
     assert!(claim.contains("approved budget is now 40"));
     assert!(!claim.contains("fictional-app"));
+}
+
+#[test]
+fn a_quiet_result_does_not_hide_an_unverified_call_or_replaced_evidence() {
+    for cmd in [
+        "jq -r .name package.json; touch changed",
+        "jq -r .name package.json",
+    ] {
+        let (h, primary) = standby_host("bootstrap", "high", true);
+        let scope = "parent";
+        append_event(
+            &primary,
+            "response_item",
+            json!({"type":"message","role":"user","content":"Read name from package.json."}),
+        );
+        append_event(
+            &primary,
+            "response_item",
+            json!({"type":"function_call","call_id":"read","name":"exec_command","arguments":json!({"cmd":cmd}).to_string()}),
+        );
+        append_event(
+            &primary,
+            "response_item",
+            json!({"type":"function_call_output","call_id":"read","output":"fictional-app"}),
+        );
+        append_event(
+            &primary,
+            "response_item",
+            json!({"type":"message","role":"assistant","content":"fictional-app"}),
+        );
+        if !cmd.contains(';') {
+            fs::write(h.workspace.join("package.json"), r#"{"name":"new-value"}"#).unwrap();
+        }
+        h.event("Stop", scope, json!({"transcript_path":primary}));
+        assert_eq!(standby_status(&h)["pending_events"], 3);
+        let hint = h.event(
+            "UserPromptSubmit",
+            scope,
+            json!({"transcript_path":primary,"prompt":"Thanks"}),
+        );
+        assert!(hint.contains("followup_task"), "{hint}");
+        let claim = h.ok(
+            &[
+                "observer",
+                "claim",
+                "--primary",
+                "parent",
+                "--observer",
+                "child",
+                "--wait-seconds",
+                "0",
+            ],
+            None,
+            "child",
+        );
+        assert!(claim.contains("fictional-app"));
+    }
+}
+
+#[test]
+fn a_resumed_standby_worker_can_repeat_registration_without_changing_authority() {
+    let (h, primary) = standby_host("bootstrap", "high", true);
+    let child = primary.with_file_name("rollout-child.jsonl");
+    let status = standby_status(&h);
+    append_event(
+        &child,
+        "turn_context",
+        json!({"model":"gpt-6-luna","effort":"high","turn_id":"two"}),
+    );
+    h.ok(
+        &[
+            "observer",
+            "register",
+            "--primary",
+            "parent",
+            "--observer",
+            "child",
+            "--effort",
+            "high",
+        ],
+        None,
+        "child",
+    );
+    let renewed = standby_status(&h);
+    for field in [
+        "authority_ref",
+        "registration",
+        "generation",
+        "registration_mode",
+    ] {
+        assert_eq!(status[field], renewed[field]);
+    }
 }
 
 #[test]

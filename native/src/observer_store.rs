@@ -1230,6 +1230,8 @@ impl Store {
             let marker = Self::standby_marker(&registration);
             sql(tx.execute("INSERT INTO notices(primary_id,generation,fingerprint,offered_at) VALUES(?1,?2,?3,?4)",
                 params![primary, new_generation,marker,now()]))?;
+            sql(tx.execute("INSERT INTO notices(primary_id,generation,fingerprint,offered_at) VALUES(?1,?2,?3,?4)",
+                params![primary,new_generation,format!("standby-launch:{handle}"), now()]))?;
         }
         let st = self.status_tx(&tx, primary)?;
         sql(tx.commit())?;

@@ -4,7 +4,7 @@ In Codex, the primary hands authorized routine knowledge retention to one native
 
 ## Read-only standby
 
-When the primary delegates a routine lookup with a scoped `KPOP_READY` handoff, reply with only the requested line. Include the exact launch name, `bootstrap` for authority that covers the opening or `now` for authority starting at registration, and a short reference to the actual instruction. The host verifies this worker and registers it. Use no tools for that acknowledgement. Only the verified launch on this project's primary can use this path.
+When the primary delegates a routine lookup with a scoped `KPOP_READY` handoff, reply with only the requested line. Include `bootstrap` for authority that covers the opening or `now` for authority starting at registration, and a short reference to the actual instruction. The host verifies this worker and registers it. Use no tools for that acknowledgement. Only the verified launch on this project's primary can use this path.
 
 On a later request to review the inbox, use the supplied executable to claim the pending evidence under the existing registration. Apply the same interpretation, write and readback rules below. A request to wake the worker supplies no additional authority.
 

@@ -54,6 +54,33 @@ impl Store {
             params![status.primary_id,status.generation,Self::standby_marker(reg)],|r|r.get(0)))
     }
 
+    fn standby_launch(tx: &Transaction<'_>, primary: &str, generation: u64) -> Result<String> {
+        let receipt: String = sql(tx.query_row(
+            "SELECT fingerprint FROM notices WHERE primary_id=?1 AND generation=?2
+             AND fingerprint GLOB 'standby-launch:*'",
+            params![primary, generation],
+            |r| r.get(0),
+        ))?;
+        let name = receipt
+            .strip_prefix("standby-launch:")
+            .ok_or_else(|| Error("invalid standby receipt".into()))?;
+        Ok(name.to_owned())
+    }
+
+    pub(crate) fn standby_target_matches(&self, status: &C::Status, target: &str) -> Result<bool> {
+        let mut c = self.connect()?;
+        let tx = sql(c.transaction())?;
+        let current = self.status_tx(&tx, &status.primary_id)?;
+        if current.state != "active"
+            || current.generation != status.generation
+            || current.registration != status.registration
+        {
+            return Ok(false);
+        }
+        let launch = Self::standby_launch(&tx, &status.primary_id, current.generation)?;
+        Ok(launch == target)
+    }
+
     /// Decide only on whole, still-pending events that have never been claimed
     /// or submitted. Retain every original event and an explicit local outcome.
     pub(crate) fn filter_standby(
@@ -110,6 +137,11 @@ impl Store {
             .and_then(|v| serde_json::from_str::<C::Event>(v).ok())
             .filter(|e| e.role == "assistant" && e.chunk_count == 1 && !e.redacted && !e.truncated);
         let previous_value = last.as_ref().map(|e| e.text.trim());
+        let handle = Self::standby_launch(&tx, primary, current.generation)?;
+        let launch = crate::observer_quiet::Launch {
+            handle: &handle,
+            observer: &reg.observer_id,
+        };
         let classification = crate::observer_quiet::classify(
             &events,
             cwd,
@@ -119,6 +151,7 @@ impl Store {
                 .cursor
                 .as_ref()
                 .ok_or_else(|| Error("missing capture cursor".into()))?,
+            &launch,
         );
 
         if classification.completed > 0 {

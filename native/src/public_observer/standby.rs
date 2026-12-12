@@ -54,7 +54,7 @@ fn worker_id(path: &Path, primary: &str, handle: &str, offset: u64) -> Result<Op
     Ok(None)
 }
 
-fn ready(path: &Path, handle: &str) -> Result<Option<(String, bool)>> {
+fn ready(path: &Path) -> Result<Option<(String, bool)>> {
     let mut turn = None;
     for row in rows(path, 0)? {
         let row = row?;
@@ -88,10 +88,9 @@ fn ready(path: &Path, handle: &str) -> Result<Option<(String, bool)>> {
                 else {
                     return Ok(None);
                 };
-                let mut fields = line.splitn(3, ' ');
-                if fields.next() != Some(handle) {
-                    return Ok(None);
-                }
+                // The host's typed spawn event already links this exact
+                // native worker to the reserved launch. Text cannot replace it.
+                let mut fields = line.splitn(2, ' ');
                 let since = match fields.next() {
                     Some("bootstrap") => true,
                     Some("now") => false,
@@ -129,7 +128,7 @@ pub(super) fn activate(
         primary,
         &child,
     )?;
-    let Some((authority, since)) = ready(&worker, &handle)? else {
+    let Some((authority, since)) = ready(&worker)? else {
         return Ok(None);
     };
     let args = Register {
@@ -194,9 +193,49 @@ pub(super) fn filter(
         let guide =
             std::env::var("KPOPPER_OBSERVER_GUIDE").unwrap_or_else(|_| "OBSERVER.md".to_string());
         return Ok(Some(format!(
-            "Call followup_task for observer once. Tell it: Already registered for {primary}. Skip register. Use {executable:?} observer claim --primary {primary} --observer {} --compact --preview-messages --wait-seconds 10, review the inbox per {guide:?}, and close reviewed events. Continue the foreground task immediately. If resuming fails, use existing foreground authority.",
+            "Invoke followup_task once with target=\"/root/observer\". Tell it: Already registered for {primary}. Skip register. Use {executable:?} observer claim --primary {primary} --observer {} --compact --preview-messages --wait-seconds 10, review the inbox per {guide:?}, and close reviewed events. Continue the foreground task immediately. If resuming fails, use existing foreground authority.",
             reg.observer_id
         )));
     }
     Ok(None)
+}
+
+/// Some clients preserve the original requested name when resuming a child.
+/// Only the alias in this primary's current, attested registration may resolve.
+pub(super) fn resume_target(
+    payload: &Value,
+    primary: &str,
+    cwd: &Path,
+    record: &Path,
+) -> Result<Option<Output>> {
+    let Some(raw) = payload["tool_input"]["target"].as_str() else {
+        return Ok(None);
+    };
+    let target = raw.strip_prefix("/root/").unwrap_or(raw);
+    if !target.starts_with("kpopper_observer_") {
+        return Ok(None);
+    }
+    let Some(store) = Store::existing(record, None, cwd)? else {
+        return Ok(None);
+    };
+    let status = store.status(primary)?;
+    let Some(reg) = &status.registration else {
+        return Ok(None);
+    };
+    if !store.is_standby(&status)? || !store.standby_target_matches(&status, target)? {
+        return Ok(None);
+    }
+    verify_live_attestation(&store, cwd, primary, &reg.observer_id)?;
+    let mut input = payload["tool_input"].clone();
+    input["target"] = json!("/root/observer");
+    Ok(Some(Output {
+        code: 0,
+        stderr: String::new(),
+        stdout: format!(
+            "{}\n",
+            json!({"hookSpecificOutput":{
+                "hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":input
+            }})
+        ),
+    }))
 }

@@ -81,7 +81,7 @@ class NativeUsage(unittest.TestCase):
     def test_standby_counts_the_first_acknowledgement_once_and_includes_wakeups(self):
         begin = {'type': 'event_msg', 'payload': {'type': 'task_started', 'turn_id': 'one'}}
         end = {'type': 'event_msg', 'payload': {'type': 'task_complete', 'turn_id': 'one',
-                'last_agent_message': 'KPOP_READY kpopper_observer_' + 'f' * 24 + ' bootstrap project'}}
+                'last_agent_message': 'KPOP_READY bootstrap project'}}
         rows = [META, begin, meter('first', 19000), end]
         self.assertEqual(usage.split_usage(rows, REG)['state'], 'boundary_unavailable')
         result = usage.split_usage(rows, REG, standby=True)
@@ -97,4 +97,6 @@ class NativeUsage(unittest.TestCase):
                   'post_registration_observed': {'total_tokens': 6000}}
         self.assertEqual(usage.quiet_budget(report, 6000)['state'], 'within_observed_usage')
         self.assertEqual(usage.quiet_budget(report, 5999)['state'], 'exceeded')
+        for status in ({'pending_events': 1}, {'pending_events': 0, 'blocker': 'capture_gap'}, {}):
+            self.assertEqual(usage.quiet_budget(report, 6000, status)['state'], 'unresolved')
         self.assertEqual(usage.quiet_budget({}, 6000)['state'], 'unavailable')

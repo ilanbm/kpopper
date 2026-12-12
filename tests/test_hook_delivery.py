@@ -245,7 +245,8 @@ class Manifests(unittest.TestCase):
             hooks = json.loads((ROOT / rel).read_text())['hooks']
             matcher = re.compile(hooks['PreToolUse'][0]['matcher'])
             for name in ('collaborationsend_message', 'collaboration.send_message', 'send_message',
-                         'collaborationspawn_agent', 'collaboration.spawn_agent', 'spawn_agent', 'Agent'):
+                         'collaborationspawn_agent', 'collaboration.spawn_agent', 'spawn_agent', 'Agent',
+                         'followup_task', 'collaboration.followup_task', 'collaborationfollowup_task'):
                 self.assertIsNotNone(matcher.fullmatch(name))
             self.assertIsNone(matcher.search('list_agents'))
             self.assertEqual(hooks['SessionStart'][0]['hooks'][0]['additionalContextLimit'], 1800)

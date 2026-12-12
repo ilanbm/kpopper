@@ -106,7 +106,7 @@ def split_usage(rows, registration, *, standby=False):
                 line = item.get('last_agent_message') or ''
                 if (item.get('type') == 'task_complete' and first_turn and first_turn == item.get('turn_id')
                         and not had_tool and re.fullmatch(
-                            r'KPOP_READY kpopper_observer_[a-f0-9]{24} (bootstrap|now) [^\r\n]+', line.strip())):
+                            r'KPOP_READY (bootstrap|now) [^\r\n]+', line.strip())):
                     first_end = index
         elif kind == 'response_item':
             item_type = item.get('type')
@@ -162,13 +162,16 @@ def split_usage(rows, registration, *, standby=False):
     return report
 
 
-def quiet_budget(report, limit):
+def quiet_budget(report, limit, status=None):
     if limit < 0:
         raise ValueError('the quiet-work budget must be nonnegative')
     work = report.get('post_registration_observed')
     if work is None:
         return {'limit': limit, 'state': 'unavailable'}
     state = 'exceeded' if work['total_tokens'] > limit else 'within_observed_usage'
+    if state != 'exceeded' and status is not None:
+        if status.get('pending_events') != 0 or status.get('blocker') is not None:
+            state = 'unresolved'
     return {'limit': limit, 'observed_tokens': work['total_tokens'], 'state': state}
 
 
@@ -188,11 +191,11 @@ def main():
                                  status['value']['registration'],
                                  standby=status['value'].get('registration_mode') == 'standby')
         if args.quiet_budget is not None:
-            result['quiet_budget'] = quiet_budget(result, args.quiet_budget)
+            result['quiet_budget'] = quiet_budget(result, args.quiet_budget, status['value'])
     except (OSError, KeyError, TypeError, ValueError) as error:
         parser.exit(2, f'Observer usage unavailable: {error}\n')
     print(json.dumps(result, indent=2))
-    if result.get('quiet_budget', {}).get('state') in ('exceeded', 'unavailable'):
+    if result.get('quiet_budget', {}).get('state') in ('exceeded', 'unavailable', 'unresolved'):
         raise SystemExit(1)
 
 

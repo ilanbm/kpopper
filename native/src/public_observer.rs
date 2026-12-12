@@ -915,6 +915,11 @@ fn hook_impl(payload: &Value, cwd: &Path, bound_record: Option<&Path>) -> Output
         .unwrap_or("SessionStart");
     let active_event = matches!(hook_event, "SessionStart" | "UserPromptSubmit" | "PostToolUse");
     if hook_event == "PreToolUse" {
+        if let Some(record)=bound_record
+            && matches!(payload["tool_name"].as_str(),Some("followup_task"|"collaboration.followup_task"|"collaborationfollowup_task"))
+            && let Ok(Some(route))=standby::resume_target(payload,primary,cwd,record) {
+            return route;
+        }
         return if healthy_observer_message(payload, cwd, primary, bound_record).unwrap_or(false) {
             Output {
                 stdout: format!("{}\n", json!({"hookSpecificOutput":{
@@ -1169,7 +1174,7 @@ fn hook_impl(payload: &Value, cwd: &Path, bound_record: Option<&Path>) -> Output
                 .map(|path| path.display().to_string())
                 .unwrap_or_else(|| "the running kpop executable path".into());
             let mut message = if let Some(task) = launch {
-                format!("For authorized maintenance, call the native spawn_agent tool once now: task_name={task}, agent_type=worker, model=gpt-6-luna, reasoning_effort=high, fork_turns=none. In its message give primary {primary}, workspace, existing authority, same provider, executable {executable:?} and guide {guide:?}. For read-only lookups or repeats, tell it to ONLY reply once without tools: KPOP_READY {task} bootstrap AUTHORITY_REF (replace AUTHORITY_REF with a short authority reference, use now instead of bootstrap if permission starts now). The runtime registers it. For other work follow the guide immediately. Continue the task without waiting.")
+                format!("For authorized maintenance, call the native spawn_agent tool once now: task_name={task}, agent_type=worker, model=gpt-6-luna, reasoning_effort=high, fork_turns=none. In its message give primary {primary}, workspace, existing authority, same provider, executable {executable:?} and guide {guide:?}. For file-only lookups or repeats, require a single tool-free startup reply: KPOP_READY bootstrap AUTHORITY_REF (replace AUTHORITY_REF with a short authority reference, use now instead of bootstrap if permission starts now). The runtime registers it. For other work follow the guide immediately. Continue the task without waiting.")
             } else { format!(
                 "Codex delegates knowledge maintenance to a native observer by default. \
                  If the current user or project instructions do not authorize maintenance, continue the task without starting a worker. \
@@ -1224,7 +1229,7 @@ fn hook_impl(payload: &Value, cwd: &Path, bound_record: Option<&Path>) -> Output
     {
         return notice(
             hook_event,
-            "Observer handoff complete. The worker registers the delegated scope and receives evidence through hooks. Continue your own work and finish when it is ready. Do not forward source details, ping the observer, list agents for its status, wait for it or verify its write. The observer alone initiates follow-up when your input is needed. Normal quiet processing needs no confirmation from you.",
+            "Observer handoff complete. The worker registers the delegated scope and receives evidence through hooks. Continue your own work and finish when it is ready. Resume an idle observer when its review notice arrives. Avoid routine status messages and waits. The observer alone initiates follow-up when your input is needed. Normal quiet processing needs no confirmation from you.",
         );
     }
     silent()

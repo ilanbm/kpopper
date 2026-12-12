@@ -5,6 +5,11 @@ use crate::observer_contract::{Cursor, Event};
 use regex::Regex;
 use std::{fs, io::Read, path::Path, sync::LazyLock};
 
+pub(crate) struct Launch<'a> {
+    pub handle: &'a str,
+    pub observer: &'a str,
+}
+
 pub(crate) struct Decision {
     pub completed: usize,
     pub needs_review: bool,
@@ -166,11 +171,14 @@ fn progress(text: &str) -> bool {
         .to_ascii_lowercase();
     let Some(details) = [
         "i'll read ",
+        "i'll make the required observer handoff, then read ",
+        "i'll start the observer and read ",
         "i am reading ",
         "i'm reading ",
         "i will read ",
         "reading ",
         "i'll check ",
+        "i'll read the project's kpopper startup instructions, then check ",
     ]
     .iter()
     .find_map(|p| clean.strip_prefix(p)) else {
@@ -216,9 +224,19 @@ fn progress(text: &str) -> bool {
                     | "read"
                     | "direct"
                     | "only"
+                    | "order"
+                    | "report"
+                    | "exactly"
+                    | "them"
                     | "output"
                     | "package"
                     | "metadata"
+                    | "project's"
+                    | "kpopper"
+                    | "startup"
+                    | "instructions"
+                    | "then"
+                    | "check"
                     | "now"
             )
         })
@@ -250,6 +268,7 @@ pub(crate) fn classify(
     at_end: bool,
     previous: Option<&str>,
     cursor: &Cursor,
+    launch: &Launch,
 ) -> Decision {
     let mut result = Decision {
         completed: 0,
@@ -322,7 +341,12 @@ pub(crate) fn classify(
                 let matches = if expected.is_empty() {
                     matches!(
                         text.to_lowercase().as_str(),
-                        "you're welcome!" | "you're welcome." | "בכיף" | "בשמחה" | "בשמחה!"
+                        "you're welcome!"
+                            | "you're welcome."
+                            | "you’re welcome."
+                            | "בכיף"
+                            | "בשמחה"
+                            | "בשמחה!"
                     )
                 } else {
                     matches_values(text, &expected)
@@ -346,7 +370,7 @@ pub(crate) fn classify(
             result.needs_review = true;
             break;
         }
-        if !actions::verified(&events[start..end], cursor, cwd) {
+        if !actions::verified(&events[start..end], cursor, cwd, launch) {
             result.needs_review = true;
             break;
         }

@@ -27,10 +27,13 @@ static PYTHON: LazyLock<Regex> = LazyLock::new(|| {
 
 fn projection(command: &str) -> bool {
     if command.len() > 768
-        || command.chars().any(|c| {
-            c.is_control() || matches!(c, '$' | '&' | '|' | '>' | '<' | '\\' | '#' | '\u{60}')
-        })
+        || command
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '$' | '&' | '|' | '>' | '<' | '#' | '\u{60}'))
     {
+        return false;
+    }
+    if command.replace(r#""\n""#, "").contains('\\') {
         return false;
     }
     let Some(words) = shlex::split(command) else {
@@ -47,6 +50,23 @@ fn projection(command: &str) -> bool {
                 format!("console.log({expr})")
             } else {
                 expr.clone()
+            };
+            let script = script.replace(
+                r#"JSON.parse(require("fs").readFileSync("package.json", "utf8"))"#,
+                r#"require("./package.json")"#,
+            );
+            static NEXT_LINE: LazyLock<Regex> =
+                LazyLock::new(|| Regex::new(r"\);\s*console\.log\(").unwrap());
+            let script = NEXT_LINE.replace_all(&script, ",");
+            // Pure string rendering of the same literal field projections.
+            let script = script.replace(r#"+"\n"+"#, ",").replace(r#"+"\n""#, "");
+            let script = if script.contains("String(") {
+                static FIELD: LazyLock<Regex> = LazyLock::new(|| {
+                    Regex::new(r"String\(([A-Za-z_]\w*(?:\.[A-Za-z0-9_-]+)+)\)").unwrap()
+                });
+                FIELD.replace_all(&script, "$1").into_owned()
+            } else {
+                script
             };
             let Some(m) = PROJECT.captures(&script) else {
                 return false;
@@ -119,13 +139,26 @@ fn read_only_call(row: &Value, cwd: &Path) -> bool {
                 .is_none_or(|v| v.as_str().is_some_and(|s| Path::new(s) == cwd))
                 && args["cmd"].as_str().is_some_and(projection)
         }
-        Some("function_call") if row["name"] == "spawn_agent" => row["arguments"]
-            .as_str()
-            .and_then(|s| serde_json::from_str::<Value>(s).ok())
-            .and_then(|v| v["task_name"].as_str().map(str::to_owned))
-            .is_some_and(|name| name.starts_with("kpopper_observer_")),
         _ => false,
     }
+}
+
+fn reserved_spawn(item: &Value, handle: &str) -> bool {
+    let Some(args) = item["arguments"]
+        .as_str()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+    else {
+        return false;
+    };
+    args["task_name"] == handle
+        && [
+            ("model", "gpt-6-luna"),
+            ("agent_type", "worker"),
+            ("fork_turns", "none"),
+            ("reasoning_effort", "high"),
+        ]
+        .iter()
+        .all(|(key, expected)| args[*key].is_null() || args[*key] == *expected)
 }
 
 /// Use only bytes covered by the authenticated cursor. A gap, a rewrite, or a
@@ -134,6 +167,7 @@ pub(super) fn verified(
     events: &[Event],
     cursor: &crate::observer_contract::Cursor,
     cwd: &Path,
+    launch: &Launch,
 ) -> bool {
     let (Some(first), Some(last)) = (events.first(), events.last()) else {
         return false;
@@ -167,10 +201,28 @@ pub(super) fn verified(
         return false;
     };
     let mut pending = std::collections::BTreeSet::new();
+    let mut spawn = None;
+    let mut confirmed = false;
     for line in span.split(|c| *c == b'\n').filter(|line| !line.is_empty()) {
         let Ok(row) = serde_json::from_slice::<Value>(line) else {
             return false;
         };
+        if row["type"] == "event_msg"
+            && row["payload"]["type"] == "item_completed"
+            && row["payload"]["thread_id"] == first.primary_id
+        {
+            let activity = &row["payload"]["item"];
+            if activity["type"] == "SubAgentActivity"
+                && activity["kind"] == "started"
+                && activity["agent_path"] == "/root/observer"
+                && activity["agent_thread_id"] == launch.observer
+                && spawn
+                    .as_deref()
+                    .is_some_and(|id: &str| activity["id"] == id)
+            {
+                confirmed = true;
+            }
+        }
         if row["type"] != "response_item" {
             continue;
         }
@@ -180,7 +232,15 @@ pub(super) fn verified(
                 let Some(id) = item["call_id"].as_str() else {
                     return false;
                 };
-                if !read_only_call(item, cwd) || !pending.insert(id.to_owned()) {
+                if item["type"] == "function_call" && item["name"] == "spawn_agent" {
+                    if spawn.is_some() || !reserved_spawn(item, launch.handle) {
+                        return false;
+                    }
+                    spawn = Some(id.to_owned());
+                } else if !read_only_call(item, cwd) {
+                    return false;
+                }
+                if !pending.insert(id.to_owned()) {
                     return false;
                 }
             }
@@ -196,17 +256,34 @@ pub(super) fn verified(
             _ => return false,
         }
     }
-    pending.is_empty()
+    pending.is_empty() && (spawn.is_none() || confirmed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn a_similar_name_is_not_the_reserved_worker() {
+        let call = |name: &str, effort: &str| {
+            serde_json::json!({"arguments":serde_json::json!(
+            {"task_name":name,"reasoning_effort":effort}).to_string()})
+        };
+        let reserved = "kpopper_observer_123";
+        assert!(reserved_spawn(&call(reserved, "high"), reserved));
+        assert!(!reserved_spawn(
+            &call("kpopper_observer_124", "high"),
+            reserved
+        ));
+        assert!(!reserved_spawn(&call(reserved, "low"), reserved));
+    }
+    #[test]
     fn mixed_or_dynamic_commands_require_review() {
         assert!(projection("node -p 'require(\"./package.json\").version'"));
         assert!(projection(
             "node -e 'const p=require(\"./package.json\"); console.log(p.name, p.version)'"
+        ));
+        assert!(projection(
+            r#"node -e 'const o=require("./package.json"); console.log(o.name); console.log(o.version)'"#
         ));
         assert!(projection("jq -r '.version' package.json"));
         for cmd in [
