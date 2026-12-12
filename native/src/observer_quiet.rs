@@ -164,81 +164,65 @@ fn matches_values(text: &str, values: &[String]) -> bool {
     false
 }
 
+// Only a short description of the same lookup can precede a quiet result.
+// A changed value, error or unknown language still needs independent review.
 fn progress(text: &str) -> bool {
+    const ACTIONS: &[&str] = &[
+        "read ",
+        "reading ",
+        "check ",
+        "checking ",
+        "inspect ",
+        "inspecting ",
+        "look up ",
+        "looking up ",
+        "fetch ",
+        "fetching ",
+        "extract ",
+        "extracting ",
+        "open ",
+        "opening ",
+    ];
+    const OBJECTS: &[&str] = &["package.json", "manifest"];
+    const TERMS: &str = "the requested both two fields field directly from in same and return their its
+                         exact values value command file keep leave checkout knowledge project record
+                         unchanged untouched read-only direct only order report exactly them metadata
+                         package project's now read check inspect then handoff observer
+                         required kpopper startup instructions name packagemanager version";
     let clean = text
         .replace(char::from(96), "")
         .replace('’', "'")
         .to_ascii_lowercase();
-    let Some(details) = [
-        "i'll read ",
-        "i'll make the required observer handoff, then read ",
-        "i'll start the observer and read ",
-        "i am reading ",
-        "i'm reading ",
-        "i will read ",
-        "reading ",
-        "i'll check ",
-        "i'll read the project's kpopper startup instructions, then check ",
-    ]
-    .iter()
-    .find_map(|p| clean.strip_prefix(p)) else {
+    let Some(details) = ["i'll ", "i will ", "i'm ", "i am ", ""]
+        .iter()
+        .filter_map(|intro| clean.strip_prefix(intro))
+        .find_map(|line| {
+            let line = line
+                .strip_prefix("make the required observer handoff, then ")
+                .or_else(|| line.strip_prefix("start the observer and "))
+                .unwrap_or(line);
+            ACTIONS.iter().find_map(|verb| line.strip_prefix(verb))
+        })
+    else {
         return false;
     };
-    let words = details.trim_end_matches('.').split_whitespace();
+    let mut words = details
+        .trim_end_matches('.')
+        .split_whitespace()
+        .map(|word| word.trim_matches(','));
     words.clone().count() <= 24
-        && words.clone().any(|v| v == "package.json")
-        && words.map(|s| s.trim_matches(',')).all(|v| {
-            matches!(
-                v,
-                "name"
-                    | "packagemanager"
-                    | "version"
-                    | "scripts.test"
-                    | "scripts.lint"
-                    | "package.json"
-                    | "the"
-                    | "requested"
-                    | "both"
-                    | "two"
-                    | "fields"
-                    | "field"
-                    | "from"
-                    | "directly"
-                    | "in"
-                    | "same"
-                    | "and"
-                    | "return"
-                    | "their"
-                    | "its"
-                    | "exact"
-                    | "values"
-                    | "value"
-                    | "command"
-                    | "file"
-                    | "keep"
-                    | "checkout"
-                    | "knowledge"
-                    | "record"
-                    | "unchanged"
-                    | "read-only"
-                    | "read"
-                    | "direct"
-                    | "only"
-                    | "order"
-                    | "report"
-                    | "exactly"
-                    | "them"
-                    | "output"
-                    | "package"
-                    | "metadata"
-                    | "project's"
-                    | "kpopper"
-                    | "startup"
-                    | "instructions"
-                    | "then"
-                    | "check"
-                    | "now"
-            )
+        && words.clone().any(|word| OBJECTS.contains(&word))
+        && words.all(|word| {
+            OBJECTS.contains(&word)
+                || TERMS
+                    .split_ascii_whitespace()
+                    .any(|allowed| word == allowed)
+                || word.strip_prefix("scripts.").is_some_and(|field| {
+                    !field.is_empty()
+                        && field
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_-:".contains(&b))
+                })
         })
 }
 
@@ -275,10 +259,8 @@ pub(crate) fn classify(
         needs_review: false,
     };
     let mut last = previous;
-    for start in 0..events.len() {
-        if start < result.completed {
-            continue;
-        }
+    while result.completed < events.len() {
+        let start = result.completed;
         let event = &events[start];
         if event.kind == "host_context" {
             result.completed += 1;
@@ -378,4 +360,27 @@ pub(crate) fn classify(
         last = final_value;
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn narration_is_limited_to_the_requested_lookup() {
+        assert!(progress(
+            "I’ll read the requested fields from package.json and leave the project untouched."
+        ));
+        assert!(progress("I will inspect scripts.build in the manifest."));
+        assert!(!progress(
+            "I’ll read the manifest. The current version is 3.0."
+        ));
+        assert!(!progress(
+            "I’ll read package.json and change the launch date."
+        ));
+        assert!(!progress("I’ll record that deployment failed."));
+        assert!(!routine_prompt("Thanks, the previous decision was wrong."));
+        assert!(!routine_prompt(
+            "Read name from package.json. Increase the limit to 42."
+        ));
+    }
 }
