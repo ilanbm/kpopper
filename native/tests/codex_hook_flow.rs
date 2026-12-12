@@ -826,6 +826,16 @@ fn append_event(path: &std::path::Path, kind: &str, payload: Value) {
 }
 
 fn standby_host(scope: &str, effort: &str, reserved: bool) -> (Host, PathBuf) {
+    standby_transcript(scope, effort, reserved, "spawn", None)
+}
+
+fn standby_transcript(
+    scope: &str,
+    effort: &str,
+    reserved: bool,
+    activity_id: &str,
+    tool: Option<&str>,
+) -> (Host, PathBuf) {
     let h = Host::new();
     let dir = h.temp.path().join("host/sessions/2026/11/01");
     fs::create_dir_all(&dir).unwrap();
@@ -878,7 +888,7 @@ fn standby_host(scope: &str, effort: &str, reserved: bool) -> (Host, PathBuf) {
     append_event(
         &primary,
         "event_msg",
-        json!({"type":"item_completed","thread_id":"parent","item":{"id":"spawn","type":"SubAgentActivity","kind":"started","agent_path":"/root/observer","agent_thread_id":"child"}}),
+        json!({"type":"item_completed","thread_id":"parent","item":{"id":activity_id,"type":"SubAgentActivity","kind":"started","agent_path":"/root/observer","agent_thread_id":"child"}}),
     );
     append_event(
         &worker,
@@ -900,6 +910,13 @@ fn standby_host(scope: &str, effort: &str, reserved: bool) -> (Host, PathBuf) {
         "response_item",
         json!({"type":"agent_message","author":"/root","recipient":"/root/observer"}),
     );
+    if let Some(kind) = tool {
+        append_event(
+            &worker,
+            "response_item",
+            json!({"type":kind,"name":"exec_command","call_id":"unexpected"}),
+        );
+    }
     append_event(
         &worker,
         "event_msg",
@@ -1120,4 +1137,22 @@ fn standby_requires_current_scope_reservation_and_native_identity() {
     h.event("Stop", "parent", json!({"transcript_path":p}));
     assert_eq!(standby_status(&h)["state"], "disabled");
     assert_eq!(standby_status(&h)["pending_events"], 0);
+}
+
+#[test]
+fn mismatched_activity_and_tool_using_acknowledgements_cannot_register() {
+    for (id, tool) in [
+        ("different", None),
+        ("spawn", Some("function_call")),
+        ("spawn", Some("local_shell_call")),
+        ("spawn", Some("future_tool")),
+    ] {
+        let (h, _) = standby_transcript("bootstrap", "high", true, id, tool);
+        let status = standby_status(&h);
+        assert!(
+            status["registration"].is_null() && status["authority_ref"].is_null(),
+            "{status}"
+        );
+        assert_eq!(status["pending_events"], 0);
+    }
 }
