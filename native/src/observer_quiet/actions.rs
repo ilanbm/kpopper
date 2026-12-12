@@ -26,6 +26,19 @@ static PYTHON: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 fn projection(command: &str) -> bool {
+    // A pipe inside this literal jq projection only unpacks the selected
+    // array. A pipe outside the quoted filter would execute a second command.
+    static ARRAY_FIELDS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r"^jq -r '\[\s*\.[A-Za-z0-9_.-]+(?:,\s*\.[A-Za-z0-9_.-]+){0,4}\s*\] *\| *\.\[\]' package\.json$"
+    ).unwrap()
+    });
+    if command.len() <= 512
+        && ARRAY_FIELDS.is_match(command)
+        && !command.chars().any(char::is_control)
+    {
+        return true;
+    }
     if command.len() > 768
         || command
             .chars()
@@ -56,8 +69,8 @@ fn projection(command: &str) -> bool {
                 r#"require("./package.json")"#,
             );
             static NEXT_LINE: LazyLock<Regex> =
-                LazyLock::new(|| Regex::new(r"\);\s*console\.log\(").unwrap());
-            let script = NEXT_LINE.replace_all(&script, ",");
+                LazyLock::new(|| Regex::new(r"(\.[A-Za-z0-9_-]+)\);\s*console\.log\(").unwrap());
+            let script = NEXT_LINE.replace_all(&script, "$1,");
             // Pure string rendering of the same literal field projections.
             let script = script.replace(r#"+"\n"+"#, ",").replace(r#"+"\n""#, "");
             let script = if script.contains("String(") {
@@ -286,6 +299,11 @@ mod tests {
             r#"node -e 'const o=require("./package.json"); console.log(o.name); console.log(o.version)'"#
         ));
         assert!(projection("jq -r '.version' package.json"));
+        assert!(projection("jq -r '[.name, .version] | .[]' package.json"));
+        assert!(!projection("jq -r '[.name, .version]' | .[] package.json"));
+        assert!(!projection(
+            "jq -r '[.name, .version] | .[]' package.json | cat"
+        ));
         for cmd in [
             "node -p 'process.exit(1)'",
             "jq -r .name package.json; echo extra",
