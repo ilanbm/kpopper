@@ -142,17 +142,81 @@ def hasPriorRole (node : Json) : Bool :=
 def hasState (node : Json) (state : String) : Bool :=
   (((field node "states").getArr?).toOption.getD #[]).any (· == Json.str state)
 
-def refersToRecord (record : Json) (text : String) : Bool :=
-  match field record "nodes" with
-  | .obj entries => entries.foldl (init := false) fun found id _ =>
-      found || (id.contains '.' && (text.splitOn id).length > 1)
-  | _ => false
+/-- A request-local lookup table for dotted identifiers.  The anchor is
+the first (up to three) characters of the segment after an identifier's first
+dot. Every possible substring match must put that anchor after a dot in the
+text. The full literal identifier is always checked before declaring a match. -/
+structure IndexedRecord where
+  raw : Json
+  byAnchor : Std.HashMap String (Array String)
+  crowded : Array String
 
-def ambiguousValue (record : Json) : Json → Bool
+instance : Coe IndexedRecord Json := ⟨IndexedRecord.raw⟩
+
+def indexRecord (raw : Json) : IndexedRecord := Id.run do
+  let mut byAnchor : Std.HashMap String (Array String) := {}
+  if let .obj nodes := field raw "nodes" then
+    for (id, _) in nodes.toList do
+      if let _ :: segment :: _ := id.splitOn "." then
+        let anchor := (segment.take 3).toString
+        byAnchor := byAnchor.insert anchor ((byAnchor.getD anchor #[]).push id)
+  -- For a crowded bucket, comparing every candidate can be quadratic in
+  -- record size. Put its keys into one sorted prefix-free search table.
+  let mut denseKeys : Std.HashSet String := {}
+  for (anchor, ids) in byAnchor do
+    if ids.size > 32 then denseKeys := denseKeys.insert anchor
+  let mut crowded : Array String := #[]
+  if !denseKeys.isEmpty then
+    if let .obj nodes := field raw "nodes" then
+      for (id, _) in nodes do
+        if let _ :: segment :: _ := id.splitOn "." then
+          if denseKeys.contains (segment.take 3).toString then
+            -- Nodes are ordered by id. A previous prefix already witnesses
+            -- every substring in which its longer descendant could match.
+            if !crowded.back?.any (fun prev => id.startsWith prev) then
+              crowded := crowded.push id
+    for anchor in denseKeys do byAnchor := byAnchor.insert anchor #[]
+  return ⟨raw, byAnchor, crowded⟩
+
+/-- Prefix-free sorted keys are disjoint intervals in lexical order. At each
+character boundary a binary search finds a matching prefix, if one exists;
+slices share the text storage. -/
+private def containsCrowded (keys : Array String) (text : String) : Bool := Id.run do
+  let mut tail := text.toSlice
+  while !tail.isEmpty do
+    let mut lo := 0
+    let mut hi := keys.size
+    while lo < hi do
+      let mid := (lo + hi) / 2
+      let key := keys[mid]!
+      if tail.startsWith key then return true
+      if compare key.toSlice tail == .lt then lo := mid + 1 else hi := mid
+    tail := tail.drop 1
+  return false
+
+def refersToRecord (record : IndexedRecord) (text : String) : Bool := Id.run do
+  if !text.contains '.' then return false
+  let mut triedDense := false
+  let mut tried : Std.HashSet String := {}
+  for segment in (text.splitOn ".").drop 1 do
+    let anchor := (segment.take 3).toString
+    for n in [:anchor.length + 1] do
+      let key := (anchor.take n).toString
+      if !tried.contains key then
+        tried := tried.insert key
+        if let some candidates := record.byAnchor[key]? then
+          if candidates.isEmpty then
+            if !triedDense then
+              triedDense := true
+              if containsCrowded record.crowded text then return true
+          else if candidates.any (fun id => text.contains id) then return true
+  return false
+
+def ambiguousValue (record : IndexedRecord) : Json → Bool
   | .str text => refersToRecord record text
   | _ => false
 
-def recordedCurrent (record : Json) (id : String) : Current := Id.run do
+def recordedCurrent (record : IndexedRecord) (id : String) : Current := Id.run do
   let node := nodeOf record id
   let body := bodyOf record id
   if field body "rule" != .null then
@@ -231,7 +295,7 @@ def boundedRat (r : Rat) : Except String Value :=
 abbrev EvalM := ExceptT String (StateM (Std.HashMap String Value))
 
 mutual
-def evalExpr : Nat → Json → List String → Expr → EvalM Value
+def evalExpr : Nat → IndexedRecord → List String → Expr → EvalM Value
   | 0, _, _, _ => throw "evaluation_depth_limit"
   | fuel + 1, record, visiting, expression => do
     match expression with
@@ -247,7 +311,7 @@ def evalExpr : Nat → Json → List String → Expr → EvalM Value
         | .div => if y.num == 0 then throw "division_by_zero" else pure (x / y)
       match boundedRat result with | .ok value => return value | .error why => throw why
 
-def evalNode : Nat → Json → List String → String → EvalM Value
+def evalNode : Nat → IndexedRecord → List String → String → EvalM Value
   | 0, _, _, _ => throw "evaluation_depth_limit"
   | fuel + 1, record, visiting, id => do
     if visiting.contains id then throw "cyclic_reference"
@@ -265,7 +329,7 @@ def evalNode : Nat → Json → List String → String → EvalM Value
     return value
 end
 
-def currentOf (record : Json) (id : String) : Current :=
+def currentOf (record : IndexedRecord) (id : String) : Current :=
   if field (bodyOf record id) "rule" == .null then recordedCurrent record id
   else match ((evalNode 256 record [] id).run).run' {} with
     | .ok value => { value := some value, role := "derived_value" }
@@ -340,7 +404,7 @@ def predicateOperand (text : String) : Except String PredicateOperand :=
           if barePredicateReference text then .ok (.reference text)
           else .error "unsupported_or_malformed_rhs"
 
-def evaluateLegacyPredicate (record : Json) (dependencies : List String) (text : String) : PredicateResult := Id.run do
+def evaluateLegacyPredicate (record : IndexedRecord) (dependencies : List String) (text : String) : PredicateResult := Id.run do
   -- One whitespace-separated reference, operator, and literal/reference RHS.
   -- No expression evaluation: richer or malformed syntax remains unknown.
   let some (left, operator, right) := predicateParts text
@@ -366,7 +430,7 @@ def structuredCompareOp : String → Option Op
   | "eq" => some .eq | "ne" => some .ne | "lt" => some .lt
   | "le" => some .le | "gt" => some .gt | "ge" => some .ge | _ => none
 
-def structuredPredicate (record : Json) (dependencies : List String) (j : Json) : Except String PredicateResult := do
+def structuredPredicate (record : IndexedRecord) (dependencies : List String) (j : Json) : Except String PredicateResult := do
   if !exactKeys j ["op", "args"] then throw "invalid_predicate_fields"
   let some operation := structuredCompareOp (stringField j "op") | throw "unsupported_comparison"
   let args ← (field j "args").getArr?
@@ -386,7 +450,7 @@ def structuredPredicate (record : Json) (dependencies : List String) (j : Json) 
     let answer := compareCurrent operation ⟨some a, "expression"⟩ ⟨some b, "expression"⟩
     return ⟨answer, if answer == .unknown then "incompatible_values" else "evaluated_structured_expression", refs⟩
 
-def evaluatePredicate (record : Json) (dependencies : List String) (expression : Json) : PredicateResult :=
+def evaluatePredicate (record : IndexedRecord) (dependencies : List String) (expression : Json) : PredicateResult :=
   match expression with
   | .null => evaluateLegacyPredicate record dependencies ""
   | .str text => evaluateLegacyPredicate record dependencies text
@@ -394,15 +458,15 @@ def evaluatePredicate (record : Json) (dependencies : List String) (expression :
     | .ok result => result | .error why => ⟨.unknown, why, []⟩
   | _ => ⟨.unknown, "unsupported_predicate_type", []⟩
 
-def ruleChanged (record judgment : Json) (id : String) : Option Bool :=
+def ruleChanged (record : IndexedRecord) (judgment : Json) (id : String) : Option Bool :=
   let snapshot := field (field (field judgment "seen") id) "computed"
   if snapshot == .null then none else some (field snapshot "rule" != field (bodyOf record id) "rule")
 
-def premiseMovement (record judgment : Json) (id : String) : Truth :=
+def premiseMovement (record : IndexedRecord) (judgment : Json) (id : String) : Truth :=
   if ruleChanged record judgment id == some true then .yes
   else changed (currentOf record id) (reviewedOf judgment id)
 
-def premiseJson (record judgment : Json) (id : String) : Json :=
+def premiseJson (record : IndexedRecord) (judgment : Json) (id : String) : Json :=
   let current := currentOf record id
   let reviewed := reviewedOf judgment id
   Json.mkObj [
@@ -420,7 +484,7 @@ def dependenciesOf (body : Json) : Except String (List String) := do
   let values ← (field body "rests_on").getArr?
   values.toList.mapM Json.getStr?
 
-def movementOf (record body : Json) (dependencies : List String) : Truth :=
+def movementOf (record : IndexedRecord) (body : Json) (dependencies : List String) : Truth :=
   dependencies.foldl
     (fun prior dep => triOr prior (premiseMovement record body dep)) .no
 
@@ -428,7 +492,7 @@ def predicateJson (expression : Json) (result : PredicateResult) : Json :=
   Json.mkObj [("expression", expression), ("holds_on_current_values", truthJson result.evaluation),
     ("reason", toJson result.reason), ("reads", toJson result.reads)]
 
-def bundle (record : Json) (id : String) : Except String Json := do
+def bundle (record : IndexedRecord) (id : String) : Except String Json := do
   let node := nodeOf record id
   if stringField node "kind" != "judgment" then throw "not_a_judgment"
   let body := bodyOf record id
@@ -462,7 +526,7 @@ def valueMatches (actual : Option Value) (expected : Json) : Bool :=
   | some a, some b => (equalValue a b).getD false
   | _, _ => false
 
-def checkAssertion (record assertion : Json) : Json := Id.run do
+def checkAssertion (record : IndexedRecord) (assertion : Json) : Json := Id.run do
   let kind := stringField assertion "kind"
   let id := stringField assertion "id"
   let expected := field assertion "expected"
@@ -528,7 +592,7 @@ theorem scan_accounts_for_every_row (rows : List ScanRow) :
       cases h : row.succeeded <;>
         simp [successCount, errorCount, h] at ih ⊢ <;> omega
 
-def declarationView (record : Json) (row : ScanRow) : Json :=
+def declarationView (record : IndexedRecord) (row : ScanRow) : Json :=
   let body := bodyOf record row.id
   let executable := match row.result with
     | .ok value => field value "falsifier"
@@ -546,7 +610,7 @@ def changeIdentity (premise : Json) : Json :=
   Json.mkObj ((["id", "role", "current_recorded_value", "value_at_review"] : List String).map
     fun name => (name, field premise name))
 
-def eventsOf (record conditions : Json) (assessments errors : List Json) : Json := Id.run do
+def eventsOf (record : IndexedRecord) (conditions : Json) (assessments errors : List Json) : Json := Id.run do
   let mut events : List Json := []
   let nodes := ((field record "nodes").getObj?).toOption.getD {}
   let conflicts := nodes.foldl (init := []) fun acc id node =>
@@ -601,7 +665,7 @@ def eventsOf (record conditions : Json) (assessments errors : List Json) : Json 
     else a.compress ≤ b.compress
   return Json.mkObj (sorted.zipIdx.map fun (event, index) => ("e" ++ toString (index + 1), event))
 
-def scanRecord (record : Json) : Except String Json := do
+def scanRecord (record : IndexedRecord) : Except String Json := do
   let nodes ← (field record "nodes").getObj?
   let ids := nodes.foldl (init := []) fun ids id node =>
     if stringField node "kind" == "judgment" then id :: ids else ids
@@ -689,7 +753,7 @@ def parseCell (value : Json) : Except String ViewCell := do
            edgeIndices := ← (← (field value "edge_indices").getArr?).toList.mapM Json.getNat?,
            linkRef := ← (field value "links_ref").getStr?, relationCounts := field value "relation_counts" }
 
-def cellIdentityCorrect (record : Json) (ids : List String) (cell : ViewCell) : Bool :=
+def cellIdentityCorrect (record : IndexedRecord) (ids : List String) (cell : ViewCell) : Bool :=
   if cell.kind == "node" then ids.contains cell.key && coversExactly [cell.key] cell.members &&
     cell.topic == stringField (field record "navigation_leaf_routes") cell.key
   else if cell.kind == "group" then
@@ -698,7 +762,7 @@ def cellIdentityCorrect (record : Json) (ids : List String) (cell : ViewCell) : 
     | .error _ => false
   else false
 
-def checkLinkMap (record : Json) (ids : List String) (edges : Array Json) (view : Json) : Except String Bool := do
+def checkLinkMap (record : IndexedRecord) (ids : List String) (edges : Array Json) (view : Json) : Except String Bool := do
   if field view "link_map" == .null then return field view "link_cells" == .null
   let rows ← (field view "link_map").getArr?
   let cells ← (← (field view "link_cells").getArr?).toList.mapM parseCell
@@ -720,7 +784,7 @@ def checkLinkMap (record : Json) (ids : List String) (edges : Array Json) (view 
   return coversExactly ids allMembers && cells.all (cellIdentityCorrect record ids) &&
     decide ((List.range edges.size).Perm allIndices) && owned
 
-def guardView (record view : Json) : Except String Json := do
+def guardView (record : IndexedRecord) (view : Json) : Except String Json := do
   let nodes ← (field record "nodes").getObj?
   let ids := nodes.foldl (init := []) fun acc id _ => id :: acc
   let conflicts := nodes.foldl (init := []) fun acc id node =>
@@ -757,14 +821,13 @@ def guardView (record view : Json) : Except String Json := do
     ("counts", toJson countsCorrect), ("conditions_addressed", toJson declarationsAddressed),
     ("link_map", toJson linkMapCorrect), ("events", toJson eventsCorrect), ("raw_links", toJson rawLinksCorrect)]
 
-def handle (request : Json) : Except String Json := do
-  let record := field request "record"
+def handleIndexed (record : IndexedRecord) (request : Json) : Except String Json := do
   if stringField request "operation" == "compute" then
     let nodes ← (field record "nodes").getObj?
     let values := nodes.foldl (init := []) fun out id _ =>
       let current := currentOf record id
-      out ++ [(id, Json.mkObj [("value", valueJson current.value), ("role", toJson current.role),
-                               ("reason", toJson current.role)])]
+      (id, Json.mkObj [("value", valueJson current.value), ("role", toJson current.role),
+                            ("reason", toJson current.role)]) :: out
     let dependencies := (((field request "dependencies").getArr?).toOption.getD #[]).toList.filterMap (fun j => j.getStr?.toOption)
     let predicate := field request "predicate"
     return Json.mkObj [("values", Json.mkObj values),
@@ -780,6 +843,9 @@ def handle (request : Json) : Except String Json := do
     ("assertions_requested", toJson assertions.size),
     ("assertions_accepted", if assertions.isEmpty then .null
       else toJson (checks.all (fun check => field check "accepted" == .bool true)))]
+
+def handle (request : Json) : Except String Json :=
+  handleIndexed (indexRecord (field request "record")) request
 
 end EpistemicCore
 
