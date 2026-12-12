@@ -125,6 +125,7 @@ pub mod ingestion_state;
 pub mod observer_contract;
 pub mod observer_capture;
 pub mod observer_store;
+mod observer_quiet;
 pub mod observer_private_files;
 pub mod observer_attestation;
 pub mod public_observer;

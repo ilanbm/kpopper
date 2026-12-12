@@ -337,7 +337,10 @@ class PublishBoundary(unittest.TestCase):
         workflow = self.workflow("native-rust.yml")
         self.assertIn("darwin-x86_64", workflow["on"]["workflow_dispatch"]["inputs"]["target"]["options"])
         self.assertEqual(workflow["jobs"]["release"]["timeout-minutes"],
-                         "${{ matrix.target == 'darwin-x86_64' && 60 || 45 }}")
+                         "${{ inputs.publish && 150 || matrix.target == 'darwin-x86_64' && 60 || 45 }}")
+        acceptance = next(step for step in workflow["jobs"]["release"]["steps"]
+                          if step.get("id") == "native-acceptance")
+        self.assertIn("--hook-samples $" + "{{ inputs.publish && 1000 || 2 }}", acceptance["run"])
         for job in ("tests", "release"):
             expression = workflow["jobs"][job]["strategy"]["matrix"]["include"]
             rows = json.loads(re.search(r"inputs.target == 'darwin-x86_64'\s*&& '([^']+)'", expression).group(1))

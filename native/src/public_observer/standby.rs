@@ -1,0 +1,202 @@
+//! The native child can acknowledge a read-only assignment in its first response.
+//! We trust only the attested child rollout and a matching reserved launch. No
+//! user text, quoted output or parent-visible copy of the response is a receipt.
+use super::*;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+
+const RECEIPT: &str = "KPOP_READY ";
+const MAX_STARTUP_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Read a bounded, complete prefix. The host can be appending the next row.
+fn rows(path: &Path, offset: u64) -> Result<impl Iterator<Item = Result<Value>>> {
+    let mut file = fs::File::open(path)?;
+    file.seek(SeekFrom::Start(offset))?;
+    let mut lines = BufReader::new(file.take(MAX_STARTUP_BYTES));
+    Ok(std::iter::from_fn(move || {
+        let mut line = Vec::new();
+        match lines.read_until(b'\n', &mut line) {
+            Err(e) => Some(Err(e.into())),
+            Ok(_) if line.last() != Some(&b'\n') => None,
+            Ok(_) => Some(serde_json::from_slice(&line).map_err(Into::into)),
+        }
+    }))
+}
+
+fn worker_id(path: &Path, primary: &str, handle: &str, offset: u64) -> Result<Option<String>> {
+    let mut call = None;
+    for row in rows(path, offset)? {
+        let row = row?;
+        let event = &row["payload"];
+        if row["type"] == "response_item"
+            && event["type"] == "function_call"
+            && event["name"] == "spawn_agent"
+            && let Some(args) = event["arguments"].as_str()
+            && let Ok(args) = serde_json::from_str::<Value>(args)
+            && args["task_name"] == handle
+        {
+            call = event["call_id"].as_str().map(str::to_owned);
+        }
+        let item = &event["item"];
+        if row["type"] == "event_msg"
+            && event["type"] == "item_completed"
+            && event["thread_id"] == primary
+            && item["type"] == "SubAgentActivity"
+            && item["kind"] == "started"
+            && item["agent_path"] == "/root/observer"
+            && call.as_deref().is_some_and(|id| item["id"] == id)
+        {
+            return Ok(item["agent_thread_id"]
+                .as_str()
+                .filter(|id| C::valid_id(id))
+                .map(str::to_owned));
+        }
+    }
+    Ok(None)
+}
+
+fn ready(path: &Path, handle: &str) -> Result<Option<(String, bool)>> {
+    let mut turn = None;
+    for row in rows(path, 0)? {
+        let row = row?;
+        let event = &row["payload"];
+        if row["type"] == "response_item"
+            && event["type"] == "agent_message"
+            && event["author"] == "/root"
+            && event["recipient"] == "/root/observer"
+        {
+            continue;
+        }
+        if row["type"] == "response_item"
+            && !matches!(
+                event["type"].as_str(),
+                Some("message" | "additional_tools" | "reasoning")
+            )
+        {
+            return Ok(None);
+        }
+        if row["type"] != "event_msg" {
+            continue;
+        }
+        match event["type"].as_str() {
+            Some("task_started") if turn.is_none() => {
+                turn = event["turn_id"].as_str().map(str::to_owned)
+            }
+            Some("task_complete") if turn.as_deref().is_some_and(|id| event["turn_id"] == id) => {
+                let Some(line) = event["last_agent_message"]
+                    .as_str()
+                    .and_then(|s| s.trim().strip_prefix(RECEIPT))
+                else {
+                    return Ok(None);
+                };
+                let mut fields = line.splitn(3, ' ');
+                if fields.next() != Some(handle) {
+                    return Ok(None);
+                }
+                let since = match fields.next() {
+                    Some("bootstrap") => true,
+                    Some("now") => false,
+                    _ => return Ok(None),
+                };
+                let Some(authority) = fields.next().map(str::trim).filter(|s| {
+                    !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
+                }) else {
+                    return Ok(None);
+                };
+                return Ok(Some((authority.to_owned(), since)));
+            }
+            Some("task_started" | "task_complete" | "turn_aborted") => return Ok(None),
+            _ => (),
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn activate(
+    store: &Store,
+    primary: &str,
+    path: &Path,
+    cwd: &Path,
+) -> Result<Option<C::Status>> {
+    let Some((handle, offset)) = store.reserved_launch(primary)? else {
+        return Ok(None);
+    };
+    let Some(child) = worker_id(path, primary, &handle, offset)? else {
+        return Ok(None);
+    };
+    let (parent, worker) = crate::observer_attestation::registration_paths(
+        Some(path.to_owned()),
+        None,
+        primary,
+        &child,
+    )?;
+    let Some((authority, since)) = ready(&worker, &handle)? else {
+        return Ok(None);
+    };
+    let args = Register {
+        primary: primary.into(),
+        observer: child,
+        primary_rollout: Some(parent),
+        observer_rollout: Some(worker),
+        compact: true,
+        effort: "high".into(),
+        authority_ref: Some(authority),
+        include_since_bootstrap: since,
+    };
+    let options = CommandOptions {
+        record: Some(store.record.clone()),
+        state_dir: None,
+        test_state_dir: false,
+        command: Command::Register(args.clone()),
+    };
+    register(&options, &args, cwd, Some(&handle)).map(Some)
+}
+
+pub(super) fn filter(
+    store: &Store,
+    status: &C::Status,
+    cwd: &Path,
+    event: &str,
+    payload: &Value,
+) -> Result<Option<String>> {
+    let Some(reg) = status.registration.as_ref() else {
+        return Ok(None);
+    };
+    let primary = &status.primary_id;
+    let fresh = store.status(primary)?;
+    if fresh.state != "active"
+        || fresh.generation != status.generation
+        || !store.is_standby(&fresh)?
+    {
+        return Ok(None);
+    }
+    let prompt = if event == "UserPromptSubmit" {
+        payload["prompt"].as_str()
+    } else {
+        None
+    };
+    if fresh.pending_events == 0 && prompt.is_none() {
+        return Ok(None);
+    }
+    verify_live_attestation(store, cwd, primary, &reg.observer_id)?;
+    let wake = store.filter_standby(
+        &fresh,
+        cwd,
+        matches!(event, "Stop" | "SessionEnd" | "Interrupt"),
+        prompt,
+    )?;
+    if !matches!(event, "UserPromptSubmit" | "PostToolUse") {
+        return Ok(None);
+    }
+    if let Some(fingerprint) = wake
+        && store.offer_notice(primary, &fingerprint, 60.0)?
+    {
+        let executable = std::env::current_exe()?;
+        let guide =
+            std::env::var("KPOPPER_OBSERVER_GUIDE").unwrap_or_else(|_| "OBSERVER.md".to_string());
+        return Ok(Some(format!(
+            "Call followup_task for observer once. Tell it: Already registered for {primary}. Skip register. Use {executable:?} observer claim --primary {primary} --observer {} --compact --preview-messages --wait-seconds 10, review the inbox per {guide:?}, and close reviewed events. Continue the foreground task immediately. If resuming fails, use existing foreground authority.",
+            reg.observer_id
+        )));
+    }
+    Ok(None)
+}

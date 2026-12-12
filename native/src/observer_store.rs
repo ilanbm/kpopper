@@ -1,4 +1,5 @@
 //! Private durable inbox and fenced submit state for the native observer.
+mod standby;
 use crate::{
     Error, Result,
     ingestion_state::{self as I, Layout},
@@ -591,6 +592,13 @@ impl Store {
                 C::bootstrap_notice_fingerprint()
             ],
         ))?;
+        if inserted == 1 {
+            let selected = self.status_tx(&tx,primary)?.cursor.ok_or_else(||Error("missing launch cursor".into()))?;
+            // Scope the lookup to events emitted after this specific request.
+            // The marker is removed by the regular private session purge.
+            sql(tx.execute("INSERT INTO notices(primary_id,generation,fingerprint,offered_at) VALUES(?1,?2,?3,?4)",
+                params![primary, generation, format!("launch-start:{name}:{}", selected.offset), now()]))?;
+        }
         sql(tx.commit())?;
         Ok(inserted == 1)
     }
@@ -1111,7 +1119,7 @@ impl Store {
         Ok(status)
     }
     pub fn register(&self, primary: &str, registration: C::Registration) -> Result<C::Status> {
-        self.register_with_authority(primary, registration, None, None, false)
+        self.register_with_authority(primary, registration, None, None, false, None)
     }
 
     pub(crate) fn register_with_authority(
@@ -1121,6 +1129,7 @@ impl Store {
         authority: Option<&str>,
         first: Option<&FirstCapture>,
         named_worker: bool,
+        standby_handle: Option<&str>,
     ) -> Result<C::Status> {
         if let Some(reference) = authority {
             C::check(
@@ -1175,6 +1184,11 @@ impl Store {
             sql(tx.commit())?;
             return Ok(prior);
         }
+        if let Some(handle) = standby_handle {
+            let expected = self.pending_launch(&tx, primary, None)?;
+            C::check(expected.as_ref().is_some_and(|(name, _)| name == handle),
+                "standby launch is stale")?;
+        }
         if prior.authority_ref.is_none() {
             let reference = authority.ok_or_else(|| {
                 Error(
@@ -1210,6 +1224,13 @@ impl Store {
         let new_generation = prior.generation + 1;
         let reg = serde_json::to_string(&registration)?;
         sql(tx.execute("UPDATE sessions SET generation=?1,registration_json=?2,registration_until=?3,claim_observer=NULL,claim_generation=NULL,claim_token=NULL,claim_until=NULL,claim_events_json=NULL,blocker=CASE WHEN blocker='observer_attestation_failed' THEN NULL ELSE blocker END WHERE primary_id=?4",params![new_generation as i64,reg,now()+C::REGISTRATION_SECONDS,primary]))?;
+        if let Some(handle) = standby_handle {
+            C::check(named_worker && self.launch_reserved(&tx, primary, prior.generation, handle)?,
+                     "standby launch was not reserved")?;
+            let marker = Self::standby_marker(&registration);
+            sql(tx.execute("INSERT INTO notices(primary_id,generation,fingerprint,offered_at) VALUES(?1,?2,?3,?4)",
+                params![primary, new_generation,marker,now()]))?;
+        }
         let st = self.status_tx(&tx, primary)?;
         sql(tx.commit())?;
         Ok(st)

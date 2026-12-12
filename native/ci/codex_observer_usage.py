@@ -56,7 +56,7 @@ def timestamp(value):
     return dt.timestamp() if dt.tzinfo is not None else None
 
 
-def split_usage(rows, registration):
+def split_usage(rows, registration, *, standby=False):
     """A registration-model request ends before it can interpret the returned first claim."""
     parent = registration['parent_id']
     child = registration['observer_id']
@@ -68,6 +68,11 @@ def split_usage(rows, registration):
     meters = []
     seen = set()
     registration_call = None
+    first_turn = None
+    first_end = None
+    before_receipt = True
+    had_tool = False
+    work_calls = []
     for index, row in enumerate(rows):
         kind = row.get('type')
         item = row.get('payload') or {}
@@ -91,11 +96,26 @@ def split_usage(rows, registration):
                 raise ValueError('native cumulative usage decreased')
             seen.add(response)
             meters.append((index, {k: counts[k] for k in FIELDS}))
+        elif kind == 'event_msg' and standby and before_receipt:
+            if item.get('type') == 'task_started':
+                if first_turn is not None:
+                    before_receipt = False
+                first_turn = item.get('turn_id')
+            elif item.get('type') in ('task_complete', 'turn_aborted'):
+                before_receipt = False
+                line = item.get('last_agent_message') or ''
+                if (item.get('type') == 'task_complete' and first_turn and first_turn == item.get('turn_id')
+                        and not had_tool and re.fullmatch(
+                            r'KPOP_READY kpopper_observer_[a-f0-9]{24} (bootstrap|now) [^\r\n]+', line.strip())):
+                    first_end = index
         elif kind == 'response_item':
             item_type = item.get('type')
             call_id = item.get('call_id')
             if item_type in ('custom_tool_call', 'function_call'):
+                had_tool = True
                 args = item.get('input') or item.get('arguments') or ''
+                if isinstance(args, str) and WORK.search(args):
+                    work_calls.append(index)
                 if isinstance(args, str) and REGISTER.search(args):
                     calls[call_id] = (index, bool(WORK.search(args)), timestamp(row.get('timestamp')))
             elif (registration_call is None and call_id in calls
@@ -110,12 +130,24 @@ def split_usage(rows, registration):
     total = meters[-1][1]
     report = {'state': 'boundary_unavailable', 'total_observed': total, 'setup': None,
               'post_registration_observed': None}
+    if standby:
+        # A native standby registration attests the first turn's one tool-free
+        # acknowledgement. Later wake-ups always stay in ongoing usage.
+        boundary = [counts for line, counts in meters if first_end and line < first_end]
+        if len(boundary) == 1:
+            setup = boundary[0]
+            report.update(state='measured', registration_mode='standby', setup=setup,
+                          post_registration_observed={k: total[k] - setup[k] for k in FIELDS})
+        return report
     if registration_call is None:
         return report
     start, end, mixed, issued_at, receipt_at = registration_call
     boundary = [counts for line, counts in meters if start < line < end]
     if len(boundary) != 1:
         return report
+    registration_meter = next(line for line, _ in meters if start < line < end)
+    preceding_meter = max((line for line, _ in meters if line < start), default=-1)
+    mixed = mixed or any(preceding_meter < line < registration_meter for line in work_calls)
     if mixed:
         preceding = [counts for line, counts in meters if line < start]
         setup = preceding[-1] if preceding else {k: 0 for k in FIELDS}
@@ -153,7 +185,8 @@ def main():
             status = json.load(stream)
         with args.rollout.open(encoding='utf-8') as stream:
             result = split_usage((json.loads(line) for line in stream if line.strip()),
-                                 status['value']['registration'])
+                                 status['value']['registration'],
+                                 standby=status['value'].get('registration_mode') == 'standby')
         if args.quiet_budget is not None:
             result['quiet_budget'] = quiet_budget(result, args.quiet_budget)
     except (OSError, KeyError, TypeError, ValueError) as error:

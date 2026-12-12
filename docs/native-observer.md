@@ -62,6 +62,31 @@ created no child, `kpop observer release --primary PRIMARY --observer observer`
 releases that failed reservation and permits a new handoff. An uncertain launch
 stays reserved while its outcome is checked.
 
+### Read-only standby
+
+On a simple read-only task, the delegated native worker can acknowledge its
+scope in one tool-free response. The dispatcher checks the reserved launch,
+the host's correlated spawn event, the parent and child transcripts, the
+provider, the requested profile and the first completed turn. Only the
+attested worker can activate this registration. Current-only permission
+starts at registration. Standing permission can include the pinned opening.
+The regular command registration remains available.
+
+The local check recognizes a narrow set of mechanical requests, such as
+reading a named field from the current package manifest or repeating a
+verified value. It checks the invocation, the captured output and the reply.
+A matching exchange is retained in the private inbox with a quiet outcome.
+A changed value, an unexpected tool, a partial or redacted event, and a
+correction require review. The primary receives a request at an eligible
+boundary to resume the same worker with `followup_task`. A busy writer or
+incomplete exchange can leave pending events. An idle host can service a
+pending request when the next prompt or tool boundary occurs.
+
+`kpop observer status --primary PRIMARY` identifies a standby registration
+with `registration_mode` set to `standby`. The usage report charges the
+attested first acknowledgement to setup and every later worker response to
+ongoing work, including analysis after the primary finishes.
+
 ### Measure startup and ongoing worker usage
 
 For a local trial, save the JSON from `kpop observer status --primary PRIMARY`

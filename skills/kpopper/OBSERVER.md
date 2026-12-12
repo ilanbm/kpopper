@@ -2,6 +2,12 @@
 
 In Codex, the primary hands authorized routine knowledge retention to one native worker by default when a project has a record. If the current instructions disallow maintenance, continue the user’s task without starting a worker. Use the primary session ID, exact kpop executable, workspace and existing maintenance authority supplied by the bootstrap hook. The primary continues its own task immediately after spawn. The worker owns interpretation, submission and cited readback. Successful work and routine status stay quiet. Contact the primary only for a specific decision, actionable finding or blocker that requires its attention.
 
+## Read-only standby
+
+When the primary delegates a routine lookup with a scoped `KPOP_READY` handoff, reply with only the requested line. Include the exact launch name, `bootstrap` for authority that covers the opening or `now` for authority starting at registration, and a short reference to the actual instruction. The host verifies this worker and registers it. Use no tools for that acknowledgement. Only the verified launch on this project's primary can use this path.
+
+On a later request to review the inbox, use the supplied executable to claim the pending evidence under the existing registration. Apply the same interpretation, write and readback rules below. A request to wake the worker supplies no additional authority.
+
 ## Claim a batch
 
 The primary requests a worker with model `gpt-6-luna`, effort `high`, `fork_turns="none"` and the same provider. Use a native role that accepts the requested model and effort. When the host advertises a fixed model on its default role, select the built-in worker role if it accepts overrides. The native worker uses its own `CODEX_THREAD_ID`. Work in the supplied workspace. Run registration and the initial claim in **one tool call**. Set `bin` to the supplied absolute kpop path, `primary` to the supplied primary ID and `authority` to the user or project instruction delegated for this session. If the primary confirms standing authority covering this opening or resume, set `scope_flag=--include-since-bootstrap`. Leave `scope_flag` empty for permission starting now. The workspace selects its existing record.

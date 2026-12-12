@@ -55,6 +55,13 @@ class NativeUsage(unittest.TestCase):
         self.assertEqual(result['setup']['total_tokens'], 19)
         self.assertEqual(result['post_registration_observed']['total_tokens'], 56)
 
+    def test_parallel_work_and_registration_charge_the_entire_response_to_work(self):
+        for calls in ([action('a', 'kpop observer register'), action('b', 'kpop observer submit')],
+                      [action('b', 'kpop observer complete'), action('a', 'kpop observer register')]):
+            rows = [META, meter('guide', 10), *calls, meter('mixed', 40),
+                    output('a', {'registration': REG})]
+            self.assertEqual(usage.split_usage(rows, REG)['post_registration_observed']['total_tokens'], 30)
+
     def test_missing_or_ambiguous_first_receipt_stays_unclassified(self):
         a = action('a', 'kpop observer register')
         for extras in ([], [output('a', {'registration': dict(REG, observer_id='another')})],
@@ -70,6 +77,20 @@ class NativeUsage(unittest.TestCase):
             usage.split_usage([META, meter('a', 60), meter('b', 50)], REG)
         with self.assertRaises(ValueError):
             usage.split_usage([META, meter('a', 60)], dict(REG, parent_id='other'))
+
+    def test_standby_counts_the_first_acknowledgement_once_and_includes_wakeups(self):
+        begin = {'type': 'event_msg', 'payload': {'type': 'task_started', 'turn_id': 'one'}}
+        end = {'type': 'event_msg', 'payload': {'type': 'task_complete', 'turn_id': 'one',
+                'last_agent_message': 'KPOP_READY kpopper_observer_' + 'f' * 24 + ' bootstrap project'}}
+        rows = [META, begin, meter('first', 19000), end]
+        self.assertEqual(usage.split_usage(rows, REG)['state'], 'boundary_unavailable')
+        result = usage.split_usage(rows, REG, standby=True)
+        self.assertEqual(result['post_registration_observed']['total_tokens'], 0)
+        result = usage.split_usage(rows + [meter('review', 39000)], REG, standby=True)
+        self.assertEqual(result['post_registration_observed']['total_tokens'], 20000)
+        for item in (meter('extra', 17500), action('work', 'kpop observer claim')):
+            result = usage.split_usage([META, begin, item, *rows[2:]], REG, standby=True)
+            self.assertEqual(result['state'], 'boundary_unavailable')
 
     def test_quiet_budget_excludes_setup_and_reports_partial_observation(self):
         report = {'setup': {'total_tokens': 20000},

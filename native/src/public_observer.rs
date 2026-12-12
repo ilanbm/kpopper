@@ -1,5 +1,6 @@
 //! Public runtime adapter for the native Codex observer inbox.
 mod claim_view;
+mod standby;
 
 use crate::{
     Error, Result, observer_contract as C,
@@ -226,7 +227,7 @@ fn diagnostic_status(options: &CommandOptions, cwd: &Path, primary: &str) -> Res
         return Err(Error("observer requires one record path".into()));
     };
     let existing = Store::existing(record, options.state_dir.as_deref(), cwd)?;
-    let (status, attention, gap) = match existing {
+    let (status, attention, gap) = match &existing {
         Some(store) => (
             store.status(primary)?,
             store.attention(primary)?,
@@ -250,7 +251,14 @@ fn diagnostic_status(options: &CommandOptions, cwd: &Path, primary: &str) -> Res
             None,
         ),
     };
+    let standby = match existing {
+        Some(store) if status.registration.is_some() => store.is_standby(&status)?,
+        _ => false,
+    };
     let mut value = serde_json::to_value(status)?;
+    if standby {
+        value["registration_mode"] = json!("standby");
+    }
     value["attention"] = serde_json::to_value(attention)?;
     value["capture_gap"] = serde_json::to_value(gap)?;
     Ok(value)
@@ -629,6 +637,74 @@ fn apply_observer_report(
     Ok(serde_json::from_str(&output.text)?)
 }
 
+fn register(options: &CommandOptions, a: &Register, cwd: &Path, standby_handle: Option<&str>) -> Result<C::Status> {
+    let (primary_rollout, observer_rollout) =
+        crate::observer_attestation::registration_paths(
+            a.primary_rollout.as_deref().map(|p| absolute(cwd, p)),
+            a.observer_rollout.as_deref().map(|p| absolute(cwd, p)),
+            &a.primary,
+            &a.observer,
+        )?;
+    let proof = crate::observer_attestation::inspect(
+        &primary_rollout,
+        &observer_rollout,
+        &a.primary,
+        &a.observer,
+        &a.effort,
+    )?;
+    let selected = store(options, cwd)?;
+    let store = &selected;
+    let named_worker = proof.agent_path.as_deref() == Some("/root/observer");
+    if standby_handle.is_some() {
+        C::check(named_worker, "standby requires the native observer")?;
+    } else {
+        // A follow-up appends a turn_context and changes the snapshot hash.
+        // Renew the original binding only after validating both the live child
+        // and its exact immutable parent/child metadata.
+        let prior = store.status(&a.primary)?;
+        if !prior.bootstrap_required && store.is_standby(&prior)?
+            && let Some(registration) = prior.registration.as_ref()
+            && registration.observer_id == a.observer
+        {
+            let live = inspect_live_attestation(store, cwd, &a.primary, &a.observer, registration)?;
+            C::check(named_worker && live.metadata_sha256 == proof.metadata_sha256,
+                     "standby observer identity changed")?;
+            return store.register_with_authority(&a.primary, registration.clone(), None, None, true, None);
+        }
+    }
+    let initial = initial_default_capture(store, a, &primary_rollout, named_worker)?;
+    // Stage an immutable, registration-keyed binding before publishing the
+    // registration. A refused registration cannot replace an active binding.
+    let binding_path =
+        attestation_path(store, &a.primary, &proof.registration.attestation_sha256)?;
+    private_json(
+        &binding_path,
+        &serde_json::to_value(LiveAttestation {
+            primary_rollout,
+            observer_rollout,
+            metadata_sha256: proof.metadata_sha256,
+            registration_sha256: proof.registration.attestation_sha256.clone(),
+        })?,
+    )?;
+    crate::observer_private_files::remember_attestation(
+        store
+            .path
+            .parent()
+            .ok_or_else(|| Error("observer state has no directory".into()))?,
+        &a.primary,
+        &binding_path,
+    )?;
+    let status = store.register_with_authority(
+        &a.primary,
+        proof.registration,
+        a.authority_ref.as_deref(),
+        initial.as_ref(),
+        named_worker,
+        standby_handle,
+    )?;
+    Ok(status)
+}
+
 fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result<Output> {
     let value = match &options.command {
         Command::Enable(a) => {
@@ -645,51 +721,7 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
         }
         Command::Status(a) => diagnostic_status(options, cwd, &a.primary)?,
         Command::Register(a) => {
-            let (primary_rollout, observer_rollout) =
-                crate::observer_attestation::registration_paths(
-                    a.primary_rollout.as_deref().map(|p| absolute(cwd, p)),
-                    a.observer_rollout.as_deref().map(|p| absolute(cwd, p)),
-                    &a.primary,
-                    &a.observer,
-                )?;
-            let proof = crate::observer_attestation::inspect(
-                &primary_rollout,
-                &observer_rollout,
-                &a.primary,
-                &a.observer,
-                &a.effort,
-            )?;
-            let store = store(options, cwd)?;
-            let named_worker = proof.agent_path.as_deref() == Some("/root/observer");
-            let initial = initial_default_capture(&store, a, &primary_rollout, named_worker)?;
-            // Stage an immutable, registration-keyed binding before publishing the
-            // registration. A refused registration cannot replace an active binding.
-            let binding_path =
-                attestation_path(&store, &a.primary, &proof.registration.attestation_sha256)?;
-            private_json(
-                &binding_path,
-                &serde_json::to_value(LiveAttestation {
-                    primary_rollout,
-                    observer_rollout,
-                    metadata_sha256: proof.metadata_sha256,
-                    registration_sha256: proof.registration.attestation_sha256.clone(),
-                })?,
-            )?;
-            crate::observer_private_files::remember_attestation(
-                store
-                    .path
-                    .parent()
-                    .ok_or_else(|| Error("observer state has no directory".into()))?,
-                &a.primary,
-                &binding_path,
-            )?;
-            let status = store.register_with_authority(
-                &a.primary,
-                proof.registration,
-                a.authority_ref.as_deref(),
-                initial.as_ref(),
-                named_worker,
-            )?;
+            let status = register(options, a, cwd, None)?;
             if a.compact {
                 json!({"state":status.state, "generation":status.generation, "registration":status.registration})
             } else {
@@ -914,7 +946,7 @@ fn hook_impl(payload: &Value, cwd: &Path, bound_record: Option<&Path>) -> Output
     if bound_record.is_some_and(|path| path.canonicalize().as_ref().ok() != Some(&store.record)) {
         return silent();
     }
-    let Ok(status) = store.status(primary) else {
+    let Ok(mut status) = store.status(primary) else {
         return silent();
     };
     if !status.enabled {
@@ -1060,6 +1092,12 @@ fn hook_impl(payload: &Value, cwd: &Path, bound_record: Option<&Path>) -> Output
             }
         }
     }
+    if bound_record.is_some() && status.bootstrap_required && !fresh_start
+        && let Ok(Some(registered)) = standby::activate(&store, primary, transcript, cwd)
+    {
+        cursor = registered.cursor.clone();
+        status = registered;
+    }
     if status.authority_ref.is_some() {
         if let Err(error) = capture_delta(
             &store,
@@ -1089,6 +1127,14 @@ fn hook_impl(payload: &Value, cwd: &Path, bound_record: Option<&Path>) -> Output
                 return notice(hook_event, message);
             }
             return silent();
+        }
+    }
+    if bound_record.is_some() && status.registration.is_some() {
+        match standby::filter(&store, &status, cwd, hook_event, payload) {
+            Ok(Some(message)) if active_event => return notice(hook_event, &message),
+            Err(error) if active_event => return notice(hook_event, &format!(
+                "The Observer queue needs review ({error}). Inspect observer status before relying on retention.")),
+            _ => (),
         }
     }
     // Passive lifecycle callbacks advance capture, but cannot consume a notice
@@ -1123,7 +1169,7 @@ fn hook_impl(payload: &Value, cwd: &Path, bound_record: Option<&Path>) -> Output
                 .map(|path| path.display().to_string())
                 .unwrap_or_else(|| "the running kpop executable path".into());
             let mut message = if let Some(task) = launch {
-                format!("For authorized maintenance, call the native spawn_agent tool once now: task_name={task}, agent_type=worker, model=gpt-6-luna, reasoning_effort=high, fork_turns=none. In its message give primary {primary}, workspace, authority reference and scope since bootstrap, executable {executable:?} and guide {guide:?}. Use the same provider. The worker must register, capture and verify. Continue the foreground task after spawn. If unavailable, follow existing authority in the primary.")
+                format!("For authorized maintenance, call the native spawn_agent tool once now: task_name={task}, agent_type=worker, model=gpt-6-luna, reasoning_effort=high, fork_turns=none. In its message give primary {primary}, workspace, existing authority, same provider, executable {executable:?} and guide {guide:?}. For read-only lookups or repeats, tell it to ONLY reply once without tools: KPOP_READY {task} bootstrap AUTHORITY_REF (replace AUTHORITY_REF with a short authority reference, use now instead of bootstrap if permission starts now). The runtime registers it. For other work follow the guide immediately. Continue the task without waiting.")
             } else { format!(
                 "Codex delegates knowledge maintenance to a native observer by default. \
                  If the current user or project instructions do not authorize maintenance, continue the task without starting a worker. \

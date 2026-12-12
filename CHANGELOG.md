@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The checked reader indexes dotted references once per request. It retains
+  literal matches inside prose and overlapping identifiers.
+- For authorized read-only lookups, the native Observer can register and stay
+  idle while a local check verifies direct package field lookups and simple
+  repeats. Unexpected commands, changed values and corrections stay queued
+  for worker review. [Scope and fallback](docs/native-observer.md#read-only-standby)
+
 - Codex invokes one native dispatcher at each of nine lifecycle events. The
   opening supplies a bounded checked-reader handle. Stored decisions and broad
   views can be read on demand.

@@ -810,3 +810,208 @@ fn a_fresh_workspace_can_complete_its_first_explicit_write() {
         "{notice}"
     );
 }
+
+fn append_event(path: &std::path::Path, kind: &str, payload: Value) {
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    writeln!(
+        f,
+        "{}",
+        json!({"type":kind,"timestamp":"2026-11-01T11:00:00Z","payload":payload})
+    )
+    .unwrap();
+}
+
+fn standby_host(scope: &str, effort: &str, reserved: bool) -> (Host, PathBuf) {
+    let h = Host::new();
+    let dir = h.temp.path().join("host/sessions/2026/11/01");
+    fs::create_dir_all(&dir).unwrap();
+    let primary = dir.join("rollout-parent.jsonl");
+    let worker = dir.join("rollout-child.jsonl");
+    append_event(
+        &primary,
+        "session_meta",
+        json!({"id":"parent","source":"cli","model_provider":"fixture"}),
+    );
+    let opening = h.event(
+        "SessionStart",
+        "parent",
+        json!({"source":"startup","transcript_path":primary}),
+    );
+    assert!(opening.contains("KPOP_READY") && opening.len() <= 1800);
+    let handle = opening
+        .split_once("task_name=")
+        .unwrap()
+        .1
+        .split(',')
+        .next()
+        .unwrap();
+    let arguments = json!({"task_name":handle,"message":"opaque","fork_turns":"none"});
+    append_event(
+        &primary,
+        "turn_context",
+        json!({"model":"fixture","effort":"low"}),
+    );
+    append_event(
+        &primary,
+        "response_item",
+        json!({"type":"message","role":"user","content":"Show name from package.json."}),
+    );
+    append_event(
+        &primary,
+        "response_item",
+        json!({"type":"function_call","call_id":"spawn","name":"spawn_agent","arguments":arguments.to_string()}),
+    );
+    if reserved {
+        let response=h.ok(&["_codex-event","PreToolUse"],Some(json!({
+            "hook_event_name":"PreToolUse","session_id":"parent","cwd":h.workspace,
+            "transcript_path":primary,"tool_name":"collaborationspawn_agent","tool_input":arguments})), "parent");
+        assert_eq!(
+            serde_json::from_str::<Value>(&response).unwrap()["hookSpecificOutput"]["permissionDecision"],
+            "allow"
+        );
+    }
+    append_event(
+        &primary,
+        "event_msg",
+        json!({"type":"item_completed","thread_id":"parent","item":{"id":"spawn","type":"SubAgentActivity","kind":"started","agent_path":"/root/observer","agent_thread_id":"child"}}),
+    );
+    append_event(
+        &worker,
+        "session_meta",
+        json!({"id":"child","source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent","agent_path":"/root/observer"}}},"model_provider":"fixture"}),
+    );
+    append_event(
+        &worker,
+        "event_msg",
+        json!({"type":"task_started","turn_id":"one"}),
+    );
+    append_event(
+        &worker,
+        "turn_context",
+        json!({"model":"gpt-6-luna","effort":effort}),
+    );
+    append_event(
+        &worker,
+        "response_item",
+        json!({"type":"agent_message","author":"/root","recipient":"/root/observer"}),
+    );
+    append_event(
+        &worker,
+        "event_msg",
+        json!({"type":"task_complete","turn_id":"one","last_agent_message":format!("KPOP_READY {handle} {scope} project instruction")}),
+    );
+    append_event(
+        &primary,
+        "response_item",
+        json!({"type":"function_call_output","call_id":"spawn","output":"registered"}),
+    );
+    append_event(
+        &primary,
+        "response_item",
+        json!({"type":"function_call","call_id":"file","name":"exec_command","arguments":json!({"cmd":"jq -r .name package.json"}).to_string()}),
+    );
+    fs::write(
+        h.workspace.join("package.json"),
+        r#"{"name":"fictional-app"}"#,
+    )
+    .unwrap();
+    append_event(
+        &primary,
+        "response_item",
+        json!({"type":"function_call_output","call_id":"file","output":"fictional-app"}),
+    );
+    append_event(
+        &primary,
+        "response_item",
+        json!({"type":"message","role":"assistant","content":"fictional-app"}),
+    );
+    h.event("Stop", "parent", json!({"transcript_path":primary}));
+    (h, primary)
+}
+
+fn standby_status(h: &Host) -> Value {
+    let out = h.ok(
+        &["observer", "status", "--primary", "parent"],
+        None,
+        "parent",
+    );
+    serde_json::from_str::<Value>(&out).unwrap()["value"].clone()
+}
+
+#[test]
+fn a_reserved_standby_worker_can_skip_only_verified_quiet_content() {
+    let (h, p) = standby_host("bootstrap", "high", true);
+    let status = standby_status(&h);
+    assert_eq!(status["state"], "active", "{status}");
+    assert_eq!(status["pending_events"], 0, "{status}");
+    assert_eq!(status["authority_ref"], "project instruction");
+    append_event(
+        &p,
+        "response_item",
+        json!({"type":"message","role":"user","content":"Repeat the previous answer."}),
+    );
+    append_event(
+        &p,
+        "response_item",
+        json!({"type":"message","role":"assistant","content":"fictional-app"}),
+    );
+    h.event("Stop", "parent", json!({"transcript_path":p}));
+    assert_eq!(standby_status(&h)["pending_events"], 0);
+    append_event(
+        &p,
+        "response_item",
+        json!({"type":"message","role":"user","content":"Repeat the previous answer. Correction: the approved budget is now 40."}),
+    );
+    let notice=h.event("UserPromptSubmit","parent",json!({"transcript_path":p,"prompt":"Repeat the previous answer. Correction: the approved budget is now 40."}));
+    assert!(notice.contains("followup_task"), "{notice}");
+    assert_eq!(standby_status(&h)["pending_events"], 1);
+    let claim = h.ok(
+        &[
+            "observer",
+            "claim",
+            "--primary",
+            "parent",
+            "--observer",
+            "child",
+            "--wait-seconds",
+            "0",
+        ],
+        None,
+        "child",
+    );
+    assert!(claim.contains("approved budget is now 40"));
+    assert!(!claim.contains("fictional-app"));
+}
+
+#[test]
+fn standby_requires_current_scope_reservation_and_native_identity() {
+    for (scope, effort, reserved) in [
+        ("now", "low", true),
+        ("unknown", "high", true),
+        ("bootstrap", "high", false),
+    ] {
+        let (h, _) = standby_host(scope, effort, reserved);
+        let status = standby_status(&h);
+        assert!(
+            status["registration"].is_null() && status["authority_ref"].is_null(),
+            "{status}"
+        );
+        assert_eq!(status["pending_events"], 0);
+    }
+    let (h, p) = standby_host("now", "high", true);
+    assert_eq!(standby_status(&h)["state"], "active");
+    assert_eq!(standby_status(&h)["pending_events"], 0);
+    h.disable();
+    append_event(
+        &p,
+        "response_item",
+        json!({"type":"message","role":"user","content":"Do not capture this message."}),
+    );
+    h.event("Stop", "parent", json!({"transcript_path":p}));
+    assert_eq!(standby_status(&h)["state"], "disabled");
+    assert_eq!(standby_status(&h)["pending_events"], 0);
+}
