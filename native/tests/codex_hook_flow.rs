@@ -1510,3 +1510,44 @@ fn a_missed_startup_gets_one_conditional_handoff_without_capturing_anything() {
     assert!(state["value"]["authority_ref"].is_null());
     assert_eq!(state["value"]["pending_events"], 0);
 }
+
+#[test]
+fn a_verified_review_in_progress_does_not_receive_repeated_wake_requests() {
+    let (h, path) = standby_host("bootstrap", "high", true);
+    let worker = path.with_file_name("rollout-child.jsonl");
+    let text = "Please retain the corrected value.";
+    append_event(
+        &path,
+        "response_item",
+        json!({"type":"message","role":"user","content":text}),
+    );
+    let prompt = |turn: &str| {
+        h.event(
+            "UserPromptSubmit",
+            "parent",
+            json!({"turn_id":turn, "transcript_path":path, "prompt":text}),
+        )
+    };
+    assert!(prompt("first").contains("followup_task"));
+    let started = |at: chrono::DateTime<chrono::Utc>| {
+        let mut f = fs::OpenOptions::new().append(true).open(&worker).unwrap();
+        writeln!(
+            f,
+            "{}",
+            json!({"type":"event_msg","timestamp":at.to_rfc3339(),
+            "payload":{"type":"task_started","turn_id":"review"}})
+        )
+        .unwrap();
+    };
+    started(chrono::Utc::now());
+    assert!(!prompt("second").contains("followup_task"));
+    assert_eq!(standby_status(&h)["pending_events"], 1);
+    append_event(
+        &worker,
+        "event_msg",
+        json!({"type":"task_complete","turn_id":"review"}),
+    );
+    assert!(prompt("third").contains("followup_task"));
+    started(chrono::Utc::now() - chrono::Duration::minutes(2));
+    assert!(prompt("fourth").contains("followup_task"));
+}

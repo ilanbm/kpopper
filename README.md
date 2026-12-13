@@ -801,11 +801,13 @@ any client prompts that need your input.
 ```sh
 codex plugin marketplace add ilanbm/kpopper --sparse .claude-plugin --sparse .codex-plugin --sparse adapters --sparse assets/navigation --sparse docs --sparse examples --sparse hooks --sparse native/shared --sparse native/src --sparse scripts/bin --sparse scripts/native-licenses --sparse scripts/session --sparse skills --sparse tools
 codex plugin add kpopper@kpopper
+codex plugin marketplace upgrade kpopper --json
 ```
 
-The sparse checkout avoids loading large test fixtures and build inputs on every
-hook. If your client lacks `--sparse`, omit those options. Keep the native
-runtime inside the reviewed plugin folder.
+The sparse checkout leaves out large test fixtures and build inputs. If your
+client lacks `--sparse`, omit those options. Finish the marketplace refresh
+before installing the native runtime, since it can replace the cached plugin
+directory. Keep the runtime inside the reviewed plugin folder.
 
 Install the native runtime in the plugin root printed by `codex plugin add` using the
 [native runtime setup guide](docs/plugin-runtime.md#install-the-native-runtime).

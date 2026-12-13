@@ -377,7 +377,12 @@ fn attestation_path(store: &Store, primary: &str, hash: &str) -> Result<PathBuf>
         .path
         .with_file_name(format!("attestation-{primary}-{hash}.json")))
 }
-fn verify_live_attestation(store: &Store, cwd: &Path, primary: &str, observer: &str) -> Result<()> {
+fn verify_live_attestation(
+    store: &Store,
+    cwd: &Path,
+    primary: &str,
+    observer: &str,
+) -> Result<crate::observer_attestation::Attestation> {
     let status = store.status(primary)?;
     let registration = status
         .registration
@@ -398,7 +403,7 @@ fn verify_live_attestation(store: &Store, cwd: &Path, primary: &str, observer: &
         )?;
         return Err(error);
     }
-    Ok(())
+    result
 }
 fn inspect_live_attestation(
     store: &Store,

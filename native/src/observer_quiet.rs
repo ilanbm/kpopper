@@ -183,8 +183,8 @@ fn progress(text: &str) -> bool {
         "open ",
         "opening ",
     ];
-    const OBJECTS: &[&str] = &["package.json", "manifest"];
-    const TERMS: &str = "the requested both two fields field directly from in same and return their its
+    const OBJECTS: &[&str] = &["package.json", "manifest", "package"];
+    const TERMS: &str = "the requested both two fields field directly from in same existing and return their its
                          exact values value command file keep leave checkout knowledge project record
                          unchanged untouched read-only direct only order report exactly them metadata
                          package project's now read check inspect then handoff observer
@@ -384,6 +384,15 @@ mod tests {
             "I’ll read the requested fields from package.json and leave the project untouched."
         ));
         assert!(progress("I will inspect scripts.build in the manifest."));
+        assert!(progress(
+            "I’ll read the two requested package fields directly and leave the project and knowledge record unchanged."
+        ));
+        assert!(progress(
+            "I’ll read only scripts.test from the existing manifest."
+        ));
+        assert!(!progress(
+            "I’ll read the package fields. The existing limit was changed."
+        ));
         assert!(progress(
             "I’ll read the two requested fields from `package.json` in one terminal command."
         ));

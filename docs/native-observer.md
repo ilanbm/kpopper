@@ -76,7 +76,10 @@ If a host skips the initial handoff and runs another tool first, the dispatcher
 can offer the same unclaimed launch once more. The primary still checks the
 original permission. A reserved launch never gets a second worker. When the
 host provides a turn ID, a subsequent turn may request review again for an
-unclaimed event. A live claim remains with its worker.
+unclaimed event. A live claim remains with its worker. A verified worker turn
+that has just started also suppresses duplicate wake requests while the worker
+prepares to claim. That hint expires after a minute or when the turn ends.
+It never marks evidence as handled.
 
 When a native worker starts with real work, a command registration linked to the
 reserved launch reports `registration_mode: on_demand`. Its registration receipt

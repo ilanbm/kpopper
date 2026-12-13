@@ -205,7 +205,7 @@ pub(super) fn filter(
     if fresh.pending_events == 0 && prompt.is_none_or(crate::observer_quiet::routine_prompt) {
         return Ok(None);
     }
-    verify_live_attestation(store, cwd, primary, &reg.observer_id)?;
+    let activity = verify_live_attestation(store, cwd, primary, &reg.observer_id)?;
     let wake = store.filter_standby(
         &fresh,
         cwd,
@@ -213,7 +213,10 @@ pub(super) fn filter(
         prompt,
         payload["turn_id"].as_str(),
     )?;
-    if !matches!(event, "UserPromptSubmit" | "PostToolUse") {
+    // The child may be reading its guide before it has acquired the first
+    // claim. Do not interrupt it on each foreground message. A stale start
+    // expires as a scheduling hint and never consumes the pending evidence.
+    if activity.recent_turn_in_progress || !matches!(event, "UserPromptSubmit" | "PostToolUse") {
         return Ok(None);
     }
     if let Some(fingerprint) = wake
