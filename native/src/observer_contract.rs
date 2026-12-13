@@ -190,6 +190,9 @@ pub struct Status {
     pub registration: Option<Registration>,
     pub state: String,
     pub pending_events: u64,
+    /// Subset of pending_events retained for the next independent review.
+    #[serde(default)]
+    pub deferred_progress_events: u64,
     pub pending_bytes: u64,
     pub cursor: Option<Cursor>,
     pub blocker: Option<String>,

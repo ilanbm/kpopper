@@ -1720,3 +1720,220 @@ fn every_event_bound_to_a_review_reference_is_visible_in_the_drain_reply() {
         assert!(event.get("preview").is_none());
     }
 }
+
+fn narrated_projection(path: &std::path::Path, note: &str, command: &str) {
+    append_event(
+        path,
+        "response_item",
+        json!({"type":"message","role":"user","content":"Read name from package.json."}),
+    );
+    append_event(
+        path,
+        "response_item",
+        json!({"type":"message","role":"assistant","phase":"commentary","content":note}),
+    );
+    append_event(
+        path,
+        "response_item",
+        json!({"type":"function_call","call_id":"lookup","name":"exec_command","arguments":json!({"cmd":command}).to_string()}),
+    );
+    append_event(
+        path,
+        "response_item",
+        json!({"type":"function_call_output","call_id":"lookup","output":"fictional-app"}),
+    );
+}
+
+fn final_projection(path: &std::path::Path, value: &str) {
+    append_event(
+        path,
+        "response_item",
+        json!({"type":"message","role":"assistant","phase":"final_answer","content":value}),
+    );
+}
+
+#[test]
+fn unfamiliar_progress_is_preserved_without_waking_and_reaches_the_next_review_once() {
+    let (h, p) = standby_host("bootstrap", "high", true);
+    let note = "אקרא את השדה בתיקיית העבודה ואציג את הערך.";
+    narrated_projection(&p, note, "jq -r .name package.json");
+    let interim = h.event(
+        "PostToolUse",
+        "parent",
+        json!({"transcript_path":p,"tool_name":"exec_command"}),
+    );
+    assert!(!interim.contains("followup_task"), "{interim}");
+    assert_eq!(standby_status(&h)["pending_events"], 3);
+    final_projection(&p, "fictional-app");
+    h.event("Stop", "parent", json!({"transcript_path":p}));
+    h.event("Stop", "parent", json!({"transcript_path":p}));
+    let held = standby_status(&h);
+    assert_eq!(held["pending_events"], 1);
+    assert_eq!(held["deferred_progress_events"], 1);
+    assert_eq!(held["pending_bytes"], note.len());
+    let repeat = "Repeat the previous answer.";
+    let hint = h.event(
+        "UserPromptSubmit",
+        "parent",
+        json!({"turn_id":"repeat","transcript_path":p,"prompt":repeat}),
+    );
+    assert!(!hint.contains("followup_task"), "{hint}");
+    append_event(
+        &p,
+        "response_item",
+        json!({"type":"message","role":"user","content":repeat}),
+    );
+    final_projection(&p, "fictional-app");
+    h.event(
+        "Stop",
+        "parent",
+        json!({"turn_id":"repeat","transcript_path":p}),
+    );
+    assert_eq!(standby_status(&h)["pending_events"], 1);
+    let correction = "Correction: the signed number is now 19.";
+    append_event(
+        &p,
+        "response_item",
+        json!({"type":"message","role":"user","content":correction}),
+    );
+    let wake = h.event(
+        "UserPromptSubmit",
+        "parent",
+        json!({"turn_id":"update","transcript_path":p,"prompt":correction}),
+    );
+    assert!(wake.contains("followup_task"), "{wake}");
+    let b = drain(&h, "0");
+    let events = b["claim"]["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["text"], note);
+    assert_eq!(events[0]["kind"], "progress");
+    assert_eq!(events[1]["text"], correction);
+    assert_eq!(standby_status(&h)["deferred_progress_events"], 0);
+    assert_eq!(drain(&h, "0")["claim"]["events"], b["claim"]["events"]);
+    let first_id = events[0]["id"].as_str().unwrap();
+    h.ok(
+        &[
+            "observer",
+            "complete",
+            "--compact",
+            "--claim-file",
+            b["claim_file"].as_str().unwrap(),
+            "--event-ids",
+            first_id,
+            "--outcome",
+            "quiet",
+            "--reason",
+            "reviewed narration only",
+        ],
+        None,
+        "child",
+    );
+    let last = drain(&h, "0");
+    assert_eq!(last["claim"]["events"].as_array().unwrap().len(), 1);
+    assert_eq!(last["claim"]["events"][0]["text"], correction);
+    assert_eq!(
+        finish_review(&h, &last, "needs_primary")["next"],
+        "attention"
+    );
+}
+
+#[test]
+fn progress_cannot_hide_an_unverified_command_wrong_value_or_incomplete_answer() {
+    for (cmd, reply) in [
+        (
+            "jq -r .name package.json; touch changed",
+            Some("fictional-app"),
+        ),
+        ("jq -r .name package.json", Some("different")),
+        ("jq -r .name package.json", None),
+    ] {
+        let (h, p) = standby_host("bootstrap", "high", true);
+        narrated_projection(&p, "An unexpected progress statement.", cmd);
+        if let Some(value) = reply {
+            final_projection(&p, value);
+        }
+        h.event("Stop", "parent", json!({"transcript_path":p}));
+        let state = standby_status(&h);
+        assert_eq!(state["deferred_progress_events"], 0);
+        assert_eq!(state["pending_events"], if reply.is_some() { 4 } else { 3 });
+        let notice = h.event(
+            "UserPromptSubmit",
+            "parent",
+            json!({"transcript_path":p,"prompt":"Thanks"}),
+        );
+        assert!(
+            notice.contains("followup_task"),
+            "{cmd:?} {reply:?} {notice}"
+        );
+    }
+}
+
+#[test]
+fn deferred_progress_never_fills_a_claim_ahead_of_a_fresh_correction() {
+    let (h, p) = standby_host("bootstrap", "high", true);
+    for i in 0..18 {
+        narrated_projection(
+            &p,
+            &format!("מאתר את הערך במעבר {i}."),
+            "jq -r .name package.json",
+        );
+        final_projection(&p, "fictional-app");
+        h.event("Stop", "parent", json!({"transcript_path":p}));
+    }
+    let s = standby_status(&h);
+    assert_eq!(s["pending_events"], 18);
+    assert_eq!(s["deferred_progress_events"], 18);
+    let text = "Correction from the owner: the number is now 23.";
+    append_event(
+        &p,
+        "response_item",
+        json!({"type":"message","role":"user","content":text}),
+    );
+    let notice = h.event(
+        "UserPromptSubmit",
+        "parent",
+        json!({"transcript_path":p,"prompt":text}),
+    );
+    assert!(notice.contains("followup_task"));
+    let claim = drain(&h, "0");
+    let items = claim["claim"]["events"].as_array().unwrap();
+    assert_eq!(items.len(), 16);
+    assert_eq!(items.last().unwrap()["text"], text);
+    assert!(
+        items
+            .windows(2)
+            .all(|pair| pair[0]["start_byte"].as_u64() < pair[1]["start_byte"].as_u64())
+    );
+    assert_eq!(standby_status(&h)["deferred_progress_events"], 3);
+}
+
+#[test]
+fn claim_byte_limit_is_applied_to_fresh_evidence_before_deferred_progress() {
+    let (h, p) = standby_host("bootstrap", "high", true);
+    narrated_projection(&p, &"progress ".repeat(90), "jq -r .name package.json");
+    final_projection(&p, "fictional-app");
+    h.event("Stop", "parent", json!({"transcript_path":p}));
+    assert_eq!(standby_status(&h)["deferred_progress_events"], 1);
+    for i in 1..=2 {
+        let text = format!("Correction {i}. {}", "contents ".repeat(3620));
+        assert!((32600 - 20..32768).contains(&text.len()));
+        append_event(
+            &p,
+            "response_item",
+            json!({"type":"message","role":"user","content":text}),
+        );
+    }
+    h.event(
+        "UserPromptSubmit",
+        "parent",
+        json!({"transcript_path":p,"prompt":"Correction."}),
+    );
+    let b = drain(&h, "0");
+    let events = b["claim"]["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(
+        events.iter().all(|e| e["role"] == "user"),
+        "deferred context displaced a correction"
+    );
+    assert_eq!(standby_status(&h)["deferred_progress_events"], 1);
+}

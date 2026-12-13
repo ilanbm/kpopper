@@ -239,7 +239,9 @@ pub(super) fn filter(
     } else {
         None
     };
-    if fresh.pending_events == 0 && prompt.is_none_or(crate::observer_quiet::routine_prompt) {
+    if fresh.pending_events == fresh.deferred_progress_events
+        && prompt.is_none_or(crate::observer_quiet::routine_prompt)
+    {
         return Ok(None);
     }
     let activity = verify_live_attestation(store, cwd, primary, &reg.observer_id)?;

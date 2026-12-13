@@ -101,6 +101,29 @@ boundary to resume the same worker with `followup_task`. A busy writer or
 incomplete exchange can leave pending events. An idle host can service a
 pending request when the next prompt or tool boundary occurs.
 
+### Progress messages awaiting review
+
+The host labels assistant progress separately from the final answer. When a
+routine request, every tool invocation, the retrieved values and the final
+answer all pass local verification, unfamiliar progress messages in that
+exchange wait for the next worker review. The original events keep their IDs,
+text, timestamps and provenance in the private inbox. A finding mentioned only
+in a progress message can therefore wait until a later review. An explicit
+claim by the registered worker also reads those events.
+
+The scheduling decision applies only to complete, unredacted progress events.
+A user correction, an unexpected action, a mismatched result or an incomplete
+exchange still requires review. The worker gets priority for the current work
+when a batch fills, with space left over used for earlier progress. The selected
+events are delivered in transcript order. At inbox capacity the dispatcher
+requests review to preserve room for incoming work.
+
+`observer status` includes `deferred_progress_events` in `pending_events`.
+The deferred count falls when the worker takes a claim. Items remain pending
+until that worker completes them. The usage report keeps the quiet budget
+unresolved while any deferred events await review, even at zero worker tokens.
+An idle worker can therefore coexist with deferred evidence.
+
 `kpop observer status --primary PRIMARY` identifies a standby registration
 with `registration_mode` set to `standby`. The usage report charges the
 attested first acknowledgement to setup and every later worker response to

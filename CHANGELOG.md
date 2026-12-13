@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- An unfamiliar progress message during a verified routine exchange stays in
+  the private inbox for the next review. It no longer starts a worker on its
+  own. Observer status shows how many pending events are deferred. A new
+  correction takes priority when the worker selects a batch.
+
 - Codex can use a smaller Git marketplace checkout. The Observer can finish
   its current work after a foreground reply, return to standby with an empty
   inbox and resume on new evidence without repeated model-driven waits.

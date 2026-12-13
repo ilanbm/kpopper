@@ -16,6 +16,9 @@ use std::{
 };
 
 const SCHEMA_VERSION: i64 = 5;
+// A pending routing marker, never a completion. Older readers still see and
+// claim every event. Capacity, leases, purge and replay use the original row.
+const DEFERRED_PROGRESS: &str = r#"{"defer":"progress/v1"}"#;
 const DB_NAME: &str = "observer.sqlite3";
 const CAPTURE_BLOCKER_PREFIX: &str = "observer_capture:";
 const CAPTURE_BLOCKER_MAX: usize = 512;
@@ -318,9 +321,12 @@ impl Store {
         let registration: Option<C::Registration> =
             registration.map(|s| serde_json::from_str(&s)).transpose()?;
         let cursor: Option<C::Cursor> = cursor.map(|s| serde_json::from_str(&s)).transpose()?;
-        let pending: (u64,u64) = sql(tx.query_row(
-            "SELECT COUNT(*),COALESCE(SUM(text_bytes),0) FROM events WHERE primary_id=?1 AND state IN ('pending','reconciliation_required')",
-            [primary], |r| Ok((r.get::<_,i64>(0)? as u64,r.get::<_,i64>(1)? as u64))
+        let pending: (u64, u64, u64) = sql(tx.query_row(
+            "SELECT COUNT(*),COALESCE(SUM(text_bytes),0),
+                    COUNT(CASE WHEN state='pending' AND outcome_json=?2 THEN 1 END)
+             FROM events WHERE primary_id=?1 AND state IN ('pending','reconciliation_required')",
+            params![primary, DEFERRED_PROGRESS],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         ))?;
         // Historical gaps remain independently visible through capture_gap;
         // they must not mask a current blocker or prevent healthy processing.
@@ -364,6 +370,7 @@ impl Store {
             registration,
             state: state.into(),
             pending_events: pending.0,
+            deferred_progress_events: pending.2,
             pending_bytes: pending.1,
             cursor,
             blocker,
@@ -1446,6 +1453,15 @@ impl Store {
                 "UPDATE sessions SET claim_observer=?1,claim_generation=?2,claim_token=?3,claim_until=?4,claim_events_json=?5,registration_until=?6 WHERE primary_id=?7",
                 params![observer,generation,token,lease,event_ids,now()+C::REGISTRATION_SECONDS,primary],
             ))?;
+            // When a worker takes responsibility, remove the scheduling hint
+            // under the same lease transaction. A crashed claim stays pending.
+            for event in events.iter().filter(|e| e.kind == "progress") {
+                sql(tx.execute(
+                    "UPDATE events SET outcome_json=NULL
+                     WHERE primary_id=?1 AND event_id=?2 AND state='pending' AND outcome_json=?3",
+                    params![primary, event.id, DEFERRED_PROGRESS],
+                ))?;
+            }
             let claim = C::Claim {
                 primary_id: primary.into(),
                 observer_id: observer.into(),
@@ -1492,27 +1508,37 @@ impl Store {
         Ok(events)
     }
     fn pending_batch(&self, tx: &Transaction<'_>, primary: &str) -> Result<Vec<C::Event>> {
-        let mut stmt=sql(tx.prepare("SELECT event_json FROM events WHERE primary_id=?1 AND state IN ('pending','reconciliation_required') ORDER BY rowid"))?;
-        let raws = sql(stmt.query_map([primary], |r| r.get::<_, String>(0)))?;
+        // Give current evidence first use of the bounded batch. Deliver the
+        // selected events in their original order, including deferred context.
+        let mut stmt = sql(tx.prepare(
+            "SELECT rowid,event_json FROM events WHERE primary_id=?1
+             AND state IN ('pending','reconciliation_required')
+             ORDER BY (outcome_json IS ?2), rowid LIMIT ?3",
+        ))?;
+        let raws = sql(stmt.query_map(
+            params![primary, DEFERRED_PROGRESS, C::MAX_BATCH_EVENTS],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        ))?;
         let mut events = Vec::new();
         let mut bytes = 0usize;
         for raw in raws {
-            let event: C::Event =
-                serde_json::from_str(&raw.map_err(|e| Error(format!("observer_sqlite: {e}")))?)?;
+            let (row_id, raw) = sql(raw)?;
+            let event: C::Event = serde_json::from_str(&raw)?;
             if events.len() >= C::MAX_BATCH_EVENTS || bytes + event.text.len() > C::MAX_BATCH_BYTES
             {
                 break;
             }
             bytes += event.text.len();
-            events.push(event);
+            events.push((row_id, event));
         }
-        Ok(events)
+        events.sort_unstable_by_key(|(row_id, _)| *row_id);
+        Ok(events.into_iter().map(|(_, event)| event).collect())
     }
     // Unknown or in-flight submissions are claimed only as their original immutable
     // event group. Runtime can then find the prepared attempt and reconcile it before
     // asking the model to interpret any new delta.
     fn recovery_group(&self, tx: &Transaction<'_>, primary: &str) -> Result<Option<Vec<C::Event>>> {
-        let first:Option<String>=sql(tx.query_row("SELECT event_id FROM events WHERE primary_id=?1 AND state IN ('pending','reconciliation_required') ORDER BY rowid LIMIT 1",[primary],|r|r.get(0)).optional())?;
+        let first:Option<String>=sql(tx.query_row("SELECT event_id FROM events WHERE primary_id=?1 AND state IN ('pending','reconciliation_required') ORDER BY (outcome_json IS ?2),rowid LIMIT 1",params![primary,DEFERRED_PROGRESS],|r|r.get(0)).optional())?;
         let Some(first) = first else { return Ok(None) };
         let mut stmt=sql(tx.prepare("SELECT prepared_json FROM submissions WHERE primary_id=?1 AND state IN ('in_flight','reconciliation_required') ORDER BY created_at"))?;
         let raws = sql(stmt.query_map([primary], |r| r.get::<_, String>(0)))?;

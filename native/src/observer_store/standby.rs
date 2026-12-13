@@ -263,19 +263,35 @@ impl Store {
         if !safe {
             return Ok(None);
         }
-        let mut stmt=sql(tx.prepare("SELECT event_json FROM events WHERE primary_id=?1 AND state='pending' ORDER BY rowid LIMIT 33"))?;
-        let rows = sql(stmt.query_map([primary], |r| r.get::<_, String>(0)))?;
+        let fingerprint = |first: &str| {
+            let turn = turn.filter(|v| C::valid_id(v)).unwrap_or("unknown");
+            crate::identity::sha256(
+                format!("observer-wake:{}:{first}:{turn}", current.generation).as_bytes(),
+            )
+        };
+        let mut stmt = sql(tx.prepare(
+            "SELECT event_json, outcome_json IS NOT NULL FROM events WHERE primary_id=?1
+            AND state='pending' AND outcome_json IS NOT ?2 ORDER BY rowid LIMIT 33",
+        ))?;
+        let rows = sql(stmt.query_map(params![primary, DEFERRED_PROGRESS], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+        }))?;
         let mut events = Vec::new();
         for row in rows {
-            let event: C::Event = serde_json::from_str(&sql(row)?)?;
+            let (raw, review_required) = sql(row)?;
+            let event: C::Event = serde_json::from_str(&raw)?;
             event.validate(primary)?;
+            if review_required {
+                return Ok(Some(fingerprint(&event.id)));
+            }
             events.push(event);
         }
         drop(stmt);
         let previous: Option<String> = sql(tx.query_row(
             "SELECT CASE WHEN state='quiet' THEN event_json END FROM events WHERE primary_id=?1 AND rowid <
-             coalesce((SELECT min(rowid) FROM events WHERE primary_id=?1 AND state='pending'),9223372036854775807)
-             ORDER BY rowid DESC LIMIT 1",[primary], |r| r.get(0)).optional())?.flatten();
+             coalesce((SELECT min(rowid) FROM events WHERE primary_id=?1 AND state='pending'
+                       AND outcome_json IS NOT ?2),9223372036854775807)
+             ORDER BY rowid DESC LIMIT 1",params![primary, DEFERRED_PROGRESS], |r| r.get(0)).optional())?.flatten();
         let last = previous
             .as_deref()
             .and_then(|v| serde_json::from_str::<C::Event>(v).ok())
@@ -299,9 +315,37 @@ impl Store {
         );
 
         if classification.completed > 0 {
+            // Reserve room for a full claim of new evidence. At capacity ask
+            // for review instead of discarding or indefinitely blocking it.
+            if !classification.deferred_progress.is_empty()
+                && current.deferred_progress_events as usize
+                    + classification.deferred_progress.len()
+                    > C::MAX_PENDING_EVENTS - C::MAX_BATCH_EVENTS
+            {
+                return Ok(Some(crate::identity::sha256(
+                    format!("progress-capacity:{}", current.generation).as_bytes(),
+                )));
+            }
+            for &index in &classification.deferred_progress {
+                let event = &events[index];
+                C::check(
+                    index < classification.completed
+                        && event.role == "assistant"
+                        && event.kind == "progress",
+                    "invalid deferred event",
+                )?;
+                let changed = sql(tx.execute(
+                    "UPDATE events SET outcome_json=?1 WHERE primary_id=?2 AND event_id=?3
+                     AND state='pending' AND outcome_json IS NULL",
+                    params![DEFERRED_PROGRESS, primary, event.id],
+                ))?;
+                C::check(changed == 1, "progress changed during classification")?;
+            }
             let ids = events[..classification.completed]
                 .iter()
-                .map(|e| e.id.clone())
+                .enumerate()
+                .filter(|(index, _)| !classification.deferred_progress.contains(index))
+                .map(|(_, e)| e.id.clone())
                 .collect::<Vec<_>>();
             let completion = C::Completion {
                 event_ids: ids,
@@ -311,10 +355,22 @@ impl Store {
             };
             let outcome = serde_json::to_string(&completion)?;
             for id in &completion.event_ids {
-                let changed=sql(tx.execute("UPDATE events SET state='quiet',outcome_json=?1 WHERE primary_id=?2 AND event_id=?3 AND state='pending'",
+                let changed=sql(tx.execute("UPDATE events SET state='quiet',outcome_json=?1 WHERE primary_id=?2 AND event_id=?3 AND state='pending' AND outcome_json IS NULL",
                     params![outcome,primary,id]))?;
                 C::check(changed == 1, "standby event changed during classification")?;
             }
+        }
+        // A passive Stop cannot deliver a wake. Preserve its review decision
+        // even if the next prompt's row has not reached the transcript yet.
+        if at_end
+            && classification.needs_review
+            && let Some(first) = events.get(classification.completed)
+        {
+            sql(tx.execute(
+                "UPDATE events SET outcome_json=?1 WHERE primary_id=?2 AND event_id=?3
+                 AND state='pending' AND outcome_json IS NULL",
+                params![r#"{"review":"required/v1"}"#, primary, first.id],
+            ))?;
         }
         let review = classification.needs_review
             || prompt.is_some_and(|p| !crate::observer_quiet::routine_prompt(p));
@@ -326,10 +382,7 @@ impl Store {
             let first = events
                 .get(classification.completed)
                 .map_or("incoming", |event| event.id.as_str());
-            let turn = turn.filter(|v| C::valid_id(v)).unwrap_or("unknown");
-            Some(crate::identity::sha256(
-                format!("observer-wake:{}:{first}:{turn}", current.generation).as_bytes(),
-            ))
+            Some(fingerprint(first))
         } else {
             None
         };

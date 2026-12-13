@@ -172,7 +172,12 @@ def quiet_budget(report, limit, status=None):
     if state != 'exceeded' and status is not None:
         if status.get('pending_events') != 0 or status.get('blocker') is not None:
             state = 'unresolved'
-    return {'limit': limit, 'observed_tokens': work['total_tokens'], 'state': state}
+    result = {'limit': limit, 'observed_tokens': work['total_tokens'], 'state': state}
+    if status and status.get('deferred_progress_events'):
+        result['deferred_progress_events'] = status['deferred_progress_events']
+        if state == 'within_observed_usage':
+            result['state'] = 'unresolved'
+    return result
 
 
 def main():

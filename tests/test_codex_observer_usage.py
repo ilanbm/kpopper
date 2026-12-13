@@ -97,6 +97,10 @@ class NativeUsage(unittest.TestCase):
                   'post_registration_observed': {'total_tokens': 6000}}
         self.assertEqual(usage.quiet_budget(report, 6000)['state'], 'within_observed_usage')
         self.assertEqual(usage.quiet_budget(report, 5999)['state'], 'exceeded')
+        pending = {'pending_events': 1, 'deferred_progress_events': 1}
+        self.assertEqual(usage.quiet_budget(report, 6000, pending)['state'], 'unresolved')
+        self.assertEqual(usage.quiet_budget(report, 6000, pending)['deferred_progress_events'], 1)
+        self.assertEqual(usage.quiet_budget(report, 5999, pending)['state'], 'exceeded')
         for status in ({'pending_events': 1}, {'pending_events': 0, 'blocker': 'capture_gap'}, {}):
             self.assertEqual(usage.quiet_budget(report, 6000, status)['state'], 'unresolved')
         self.assertEqual(usage.quiet_budget({}, 6000)['state'], 'unavailable')

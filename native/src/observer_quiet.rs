@@ -12,6 +12,8 @@ pub(crate) struct Launch<'a> {
 
 pub(crate) struct Decision {
     pub completed: usize,
+    /// Positions in the verified prefix that still need a worker's review.
+    pub deferred_progress: Vec<usize>,
     pub needs_review: bool,
 }
 
@@ -272,6 +274,7 @@ pub(crate) fn classify(
 ) -> Decision {
     let mut result = Decision {
         completed: 0,
+        deferred_progress: Vec::new(),
         needs_review: false,
     };
     let mut last = previous;
@@ -309,16 +312,19 @@ pub(crate) fn classify(
             result.needs_review = true;
             break;
         };
-        for e in replies {
+        let mut commentary = Vec::new();
+        for (index, e) in replies.iter().enumerate() {
             if !valid_event(e) || final_value.is_some() {
                 result.needs_review = true;
                 break;
             }
-            if e.role == "assistant"
-                && e.kind == "progress"
-                && LOOKUP.is_match(body)
-                && progress(&e.text)
-            {
+            if e.role == "assistant" && e.kind == "progress" {
+                // A progress message can neither prove the answer nor authorize
+                // skipping work. Keep it separate only if the entire exchange
+                // passes the exact value and action checks below.
+                if !LOOKUP.is_match(body) || !progress(&e.text) {
+                    commentary.push(start + 1 + index);
+                }
                 continue;
             }
             if e.role == "tool" && !discovery && tool_body(&e.text) == "[]" {
@@ -361,7 +367,11 @@ pub(crate) fn classify(
             break;
         }
         if final_value.is_none() {
-            result.needs_review = at_end || end < events.len();
+            result.needs_review = at_end
+                || end < events.len()
+                || (!commentary.is_empty()
+                    && tools > 0
+                    && !actions::verified(&events[start..end], cursor, cwd, launch));
             break;
         }
         if LOOKUP.is_match(body) && tools != 1 {
@@ -372,6 +382,7 @@ pub(crate) fn classify(
             result.needs_review = true;
             break;
         }
+        result.deferred_progress.extend(commentary);
         result.completed = end;
         last = final_value;
     }

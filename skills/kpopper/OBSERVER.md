@@ -23,6 +23,11 @@ The runtime verifies the native parent, worker, provider, model and effort. It c
 
 ## Interpret and retain
 
+A claim can include earlier assistant progress from an otherwise verified
+lookup. Review it as evidence under its original scope. A statement made only
+in progress may still need retention. Check current corrections in the same
+batch before writing. Deferred events remain pending until reviewed.
+
 1. Inspect the batch once. Long messages and tool results have a 512-byte preview with an ID and a digest. Search or page relevant omitted text with `"$bin" observer read --claim-file "$claim" --event-id "$event" --find "$literal"` or `--offset BYTE`. A preview cannot rule out a correction. The read retains the source ID, byte range, digest and truncation flag. Keep unrelated content private. Access source events through this reader. Group independent detail reads and `"$bin" pull --json KNOWN_ID` in one tool call. Use `search` when the entry ID is unknown.
 2. Decide which events require writing or attention and which can be closed quietly. Keep corrections to the same fact ordered. For an authorized correction to an **existing scalar**, read the field and preserve its meaning and type. Put the source wording in `selections[].quote` and the field's value in `updates[].value`. The example below records an integer count from a sentence. Use the field, evidence and privacy policy of the actual project. For a new entry, decision history, a prior-source dependency or conflicting readings, consult [reporting and recovery](OBSERVER-DETAILS.md).
 

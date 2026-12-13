@@ -49,6 +49,11 @@ retention after registration. The primary can use the checked reader and explici
 verified writer in either mode. See the [conversation lifecycle](../../docs/session-lifecycle.md)
 for continuation epochs, checked views and source freshness.
 
+An unfamiliar progress message from a locally verified read can wait in the
+private inbox for the next independent review. The
+[pending and deferred counts](../../docs/native-observer.md#progress-messages-awaiting-review)
+distinguish this case from a fully reviewed session.
+
 Codex requires review and trust of the current hook definitions. Use `/hooks` or the equivalent
 client prompt. Installing the plugin does not bypass that review.
 

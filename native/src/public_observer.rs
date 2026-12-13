@@ -251,6 +251,7 @@ fn diagnostic_status(options: &CommandOptions, cwd: &Path, primary: &str) -> Res
                 registration: None,
                 state: "missing".into(),
                 pending_events: 0,
+                deferred_progress_events: 0,
                 pending_bytes: 0,
                 cursor: None,
                 blocker: None,
@@ -848,6 +849,7 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
             }
             if a.compact {
                 json!({"state":status.state,"pending_events":status.pending_events,
+                    "deferred_progress_events": status.deferred_progress_events,
                     "blocker":status.blocker,"next":s.after_batch(&claim.primary_id, &claim.observer_id)?})
             } else {
                 serde_json::to_value(status)?
