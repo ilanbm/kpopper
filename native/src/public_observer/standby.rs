@@ -263,7 +263,7 @@ pub(super) fn filter(
         let guide =
             std::env::var("KPOPPER_OBSERVER_GUIDE").unwrap_or_else(|_| "OBSERVER.md".to_string());
         return Ok(Some(format!(
-            "Invoke followup_task once with target=\"/root/observer\". Tell it: Already registered. Run {executable:?} observer claim --primary {primary} --observer {} --compact --preview-messages --drain. Review value.claim.events per {guide:?}, finish pending writes and verify even after the primary replies. Use value.claim_file and exact IDs. On standby end this task without release or polling. Continue foreground work immediately. If resuming fails, use existing foreground authority.",
+            "Invoke followup_task once with target=\"/root/observer\". Tell it: Already registered. Run {executable:?} observer claim --primary {primary} --observer {} --compact --preview-messages --drain. Review value.claim.events per {guide:?}. Finish and verify pending writes even after the primary replies. Use value.claim_file. Only for a fully reviewed all-quiet batch use complete --reviewed-batch with value.batch_ref when present. On standby end without release or polling. Continue foreground work immediately. If resuming fails use existing foreground authority.",
             reg.observer_id
         )));
     }

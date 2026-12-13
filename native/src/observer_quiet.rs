@@ -182,13 +182,16 @@ fn progress(text: &str) -> bool {
         "extracting ",
         "open ",
         "opening ",
+        "doing ",
+        "performing ",
     ];
     const OBJECTS: &[&str] = &["package.json", "manifest", "package"];
     const TERMS: &str = "the requested both two fields field directly from in same existing and return their its
                          exact values value command file keep keeping leave leaving checkout knowledge project record
                          unchanged untouched read-only direct only order report exactly them metadata
                          package project's now read check inspect then handoff observer
-                         required kpopper startup instructions name packagemanager version";
+                         required kpopper startup instructions name packagemanager version
+                         lookup projection will";
     let clean = text
         .replace(char::from(96), "")
         .replace('’', "'")
@@ -384,6 +387,15 @@ mod tests {
             "I’ll read the requested fields from package.json and leave the project untouched."
         ));
         assert!(progress("I will inspect scripts.build in the manifest."));
+        assert!(progress(
+            "I’m doing the requested read-only lookup from `package.json` and will return the two values in order."
+        ));
+        assert!(!progress(
+            "I’m doing the package lookup and will update the decision."
+        ));
+        assert!(!progress(
+            "I’m doing a lookup. The existing package is broken."
+        ));
         assert!(progress(
             "I’ll read only the requested manifest fields, leaving the record untouched."
         ));

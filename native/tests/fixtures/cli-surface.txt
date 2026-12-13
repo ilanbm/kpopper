@@ -104,7 +104,7 @@ kpop mark --host= --nudged-at= --session= --turns=
 kpop observer --record= --state-dir=
 kpop observer acknowledge-captured --attempt= --event-ids= --primary= --record= --state-dir=
 kpop observer claim --compact --drain --observer= --preview-messages --primary= --record= --state-dir= --wait-seconds=
-kpop observer complete --claim-file= --compact --event-ids= --outcome= --reason= --record= --state-dir=
+kpop observer complete --claim-file= --compact --event-ids= --outcome= --reason= --record= --reviewed-batch= --state-dir=
 kpop observer disable --record= --state-dir=
 kpop observer enable --authority-ref= --record= --state-dir=
 kpop observer prepared --attempt= --event-ids= --primary= --record= --state-dir=

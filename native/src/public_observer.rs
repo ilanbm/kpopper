@@ -120,7 +120,10 @@ pub struct Complete {
     /// Return the remaining work and next action without the full cursor.
     #[arg(long)]
     pub compact: bool,
-    #[arg(long = "event-ids", required = true, num_args = 1..)]
+    /// Confirm that every event shown with this batch reference was reviewed as quiet.
+    #[arg(long, conflicts_with = "event_ids")]
+    pub reviewed_batch: Option<String>,
+    #[arg(long = "event-ids", required_unless_present = "reviewed_batch", num_args = 1..)]
     pub event_ids: Vec<String>,
     #[arg(long, value_parser = ["quiet", "needs_primary"])]
     pub outcome: String,
@@ -769,6 +772,9 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
                 let mut reply = json!({"claim":claim_view::render(c, a.compact, a.preview_messages)?,"claim_file":path});
                 if a.drain {
                     reply["next"] = json!("review");
+                    if let Some(reference) = claim_view::batch_ref(c)? {
+                        reply["batch_ref"] = json!(reference);
+                    }
                 }
                 reply
             } else if a.drain {
@@ -794,9 +800,19 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
             let s = store(options, cwd)?;
             let claim: C::Claim = serde_json::from_value(private_read(&s, cwd, &a.claim_file)?)?;
             verify_live_attestation(&s, cwd, &claim.primary_id, &claim.observer_id)?;
-            C::check(!a.event_ids.is_empty(), "at least one event id is required")?;
-            let positions = a
-                .event_ids
+            let event_ids = if let Some(reference) = &a.reviewed_batch {
+                C::check(
+                    a.outcome == "quiet"
+                        && a.event_ids.is_empty()
+                        && claim_view::batch_ref(&claim)?.as_ref() == Some(reference),
+                    "reviewed batch must match this complete quiet claim",
+                )?;
+                claim.events.iter().map(|event| event.id.clone()).collect()
+            } else {
+                a.event_ids.clone()
+            };
+            C::check(!event_ids.is_empty(), "at least one event id is required")?;
+            let positions = event_ids
                 .iter()
                 .map(|id| {
                     claim
@@ -811,7 +827,7 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
                 "completion event IDs must preserve claim order",
             )?;
             let completion = C::Completion {
-                event_ids: a.event_ids.clone(),
+                event_ids,
                 outcome: if a.outcome == "quiet" {
                     C::Outcome::Quiet
                 } else {

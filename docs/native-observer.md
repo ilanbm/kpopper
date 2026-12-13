@@ -108,6 +108,14 @@ ongoing work, including analysis after the primary finishes.
 
 ### Background completion
 
+For a complete batch of short events, the drain reply includes `value.batch_ref`.
+Once the worker has reviewed the entire batch as quiet, it can pass that
+reference to `observer complete --reviewed-batch REF --outcome quiet` with
+the original claim file and reason. The reference binds the worker, generation,
+claim token and ordered events. A different batch or a partly completed claim
+cannot reuse it. Previews and split or redacted events require individual IDs.
+Writes and requests for human attention always use explicit event IDs.
+
 The primary can finish while an authorized review, write or verification is
 still running. The worker uses `observer claim --drain` and
 `observer complete --compact`. The returned `value.next` directs it to review

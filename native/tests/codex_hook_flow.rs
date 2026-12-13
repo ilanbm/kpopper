@@ -1603,3 +1603,120 @@ fn an_incomplete_receipt_recovers_only_the_original_verified_child_without_backf
     assert!(!denied.contains("followup_task"));
     assert!(standby_status(&wrong)["registration"].is_null());
 }
+
+#[test]
+fn a_review_reference_covers_only_the_complete_batch_that_was_shown() {
+    let (h, path) = standby_host("bootstrap", "high", true);
+    for role in ["user", "assistant"] {
+        append_event(
+            &path,
+            "response_item",
+            json!({"type":"message","role":role,"content":"Temporary scratch exercise."}),
+        );
+    }
+    h.event("Stop", "parent", json!({"transcript_path":path}));
+    let batch = drain(&h, "0");
+    let reference = batch["batch_ref"].as_str().expect("full, readable claim");
+    let file = batch["claim_file"].as_str().unwrap();
+    let complete = |key: &str, outcome: &str| {
+        h.call(
+            &[
+                "observer",
+                "complete",
+                "--compact",
+                "--claim-file",
+                file,
+                "--reviewed-batch",
+                key,
+                "--outcome",
+                outcome,
+                "--reason",
+                "read the whole temporary exercise",
+            ],
+            None,
+            "child",
+        )
+    };
+    assert!(!complete("wrong", "quiet").status.success());
+    assert!(!complete(reference, "needs_primary").status.success());
+    assert_eq!(standby_status(&h)["pending_events"], 2);
+    let first = batch["claim"]["events"][0]["id"].as_str().unwrap();
+    h.ok(
+        &[
+            "observer",
+            "complete",
+            "--claim-file",
+            file,
+            "--event-ids",
+            first,
+            "--outcome",
+            "quiet",
+            "--reason",
+            "read first",
+        ],
+        None,
+        "child",
+    );
+    let remaining = drain(&h, "0");
+    assert_eq!(batch["claim_file"], remaining["claim_file"]);
+    assert_ne!(batch["batch_ref"], remaining["batch_ref"]);
+    assert!(!complete(reference, "quiet").status.success());
+    assert_eq!(standby_status(&h)["pending_events"], 1);
+    append_event(
+        &path,
+        "response_item",
+        json!({"type":"message","role":"user","content":"Correction that arrived after this claim."}),
+    );
+    h.event("Stop", "parent", json!({"transcript_path":path}));
+    assert!(
+        complete(remaining["batch_ref"].as_str().unwrap(), "quiet")
+            .status
+            .success()
+    );
+    assert_eq!(standby_status(&h)["pending_events"], 1);
+    let later = drain(&h, "0");
+    assert_eq!(
+        later["claim"]["events"][0]["text"],
+        "Correction that arrived after this claim."
+    );
+}
+
+#[test]
+fn a_preview_does_not_offer_a_batch_completion_reference() {
+    let (h, path) = standby_host("bootstrap", "high", true);
+    append_event(
+        &path,
+        "response_item",
+        json!({"type":"message","role":"user","content":"evidence ".repeat(80)}),
+    );
+    h.event("Stop", "parent", json!({"transcript_path":path}));
+    let batch = drain(&h, "0");
+    assert!(batch["claim"]["events"][0]["preview"].is_string());
+    assert!(batch.get("batch_ref").is_none());
+    assert_eq!(standby_status(&h)["pending_events"], 1);
+}
+
+#[test]
+fn every_event_bound_to_a_review_reference_is_visible_in_the_drain_reply() {
+    let (h, path) = standby_host("bootstrap", "high", true);
+    let texts = (0..16)
+        .map(|i| format!("event-{i:02} {}", "x".repeat(490)))
+        .collect::<Vec<_>>();
+    for text in &texts {
+        append_event(
+            &path,
+            "response_item",
+            json!({"type":"message","role":"user","content":text}),
+        );
+    }
+    h.event("Stop", "parent", json!({"transcript_path":path}));
+    let batch = drain(&h, "0");
+    assert!(batch["batch_ref"].is_string());
+    let events = batch["claim"]["events"].as_array().unwrap();
+    assert!(serde_json::to_vec(&events).unwrap().len() > 8192);
+    assert_eq!(events.len(), texts.len());
+    for (event, text) in events.iter().zip(texts) {
+        assert_eq!(event["text"], text);
+        assert!(event.get("preview").is_none());
+    }
+}

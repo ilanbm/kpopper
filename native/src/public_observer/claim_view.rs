@@ -5,6 +5,29 @@ use serde_json::{Value, json};
 const PREVIEW_BYTES: usize = 512;
 const MAX_PAGE_BYTES: usize = 8192;
 
+/// A compact reference to the exact ordered evidence shown for review.
+/// Renewing a lease may change its deadline, but cannot change the batch.
+/// Never offer a shortcut for a preview, split message or redacted event.
+pub(super) fn batch_ref(claim: &C::Claim) -> Result<Option<String>> {
+    if claim.events.is_empty()
+        || claim.events.iter().any(|e| {
+            e.redacted || e.truncated || e.chunk_count != 1 || e.text.len() > PREVIEW_BYTES
+        })
+    {
+        return Ok(None);
+    }
+    let bytes = serde_json::to_vec(&(
+        "observer-review/v1",
+        &claim.primary_id,
+        &claim.observer_id,
+        claim.generation,
+        &claim.token,
+        &claim.events,
+    ))?;
+    let hash = identity::sha256(&bytes);
+    Ok(Some(format!("{}-{}", claim.events.len(), &hash[..24])))
+}
+
 pub(super) fn render(claim: &C::Claim, compact: bool, preview_messages: bool) -> Result<Value> {
     let mut value = serde_json::to_value(claim)?;
     if compact {
