@@ -72,6 +72,13 @@ attested worker can activate this registration. Current-only permission
 starts at registration. Standing permission can include the pinned opening.
 The regular command registration remains available.
 
+When a native worker starts with real work, a command registration linked to the
+reserved launch reports `registration_mode: on_demand`. Its registration receipt
+still uses command-based usage accounting. An uncorrelated command registration
+stays on the compatibility path. A worker that acknowledges current-only scope
+keeps that boundary. A fragment missing its initiating user message requires
+review even if later text resembles a simple lookup.
+
 The local check recognizes a narrow set of mechanical requests, such as
 reading a named field from the current package manifest or repeating a
 verified value. It checks the invocation, the captured output and the reply.
@@ -86,6 +93,23 @@ pending request when the next prompt or tool boundary occurs.
 with `registration_mode` set to `standby`. The usage report charges the
 attested first acknowledgement to setup and every later worker response to
 ongoing work, including analysis after the primary finishes.
+
+### Background completion
+
+The primary can finish while an authorized review, write or verification is
+still running. The worker uses `observer claim --drain` and
+`observer complete --compact`. The returned `value.next` directs it to review
+an assigned batch, drain remaining work, or enter standby. Each prompt opens
+a turn and the final capture records closure in the same inbox transaction.
+Pending evidence, unresolved writes and blockers prevent a clean standby.
+An empty wait at the deadline can report `deferred` without declaring success.
+The worker verifies the writer receipt and reads back the changed evidence
+before ending its task. A subsequent eligible hook can request resumption
+under the same registration. The synchronous foreground hook never joins the
+worker. A host cannot wake a completely idle conversation without a new event.
+After an idle registration expires, an eligible foreground event rechecks the
+original native worker, provider, session and grant before renewing that
+registration. This renewal cannot extend a previous claim's lease.
 
 ### Measure startup and ongoing worker usage
 
@@ -105,7 +129,7 @@ recorded usage through the last response meter.
 
 ## Time, recovery and pending work
 
-The worker instructions require it to stop after 30 minutes or 36 consecutive empty waits, whichever comes first. A claim wait is bounded to 50 seconds. A new waiting claim allows up to 750 ms of that budget for adjacent hook captures to join one batch. The hooks persist each capture immediately. An existing lease, a recovery group, a full batch or a zero-wait claim is delivered immediately when available. Pending events survive budget exhaustion, process exit, disable and rollback. Recovery is offered at most once per 30-minute epoch and at most twice per observed session-hour. These limits bound waiting and recovery; they do not guarantee that an idle primary will wake or recover immediately.
+Only compatibility workers without verified resumption wait across turns, for at most 30 minutes or 36 consecutive empty waits. A claim wait is bounded to 50 seconds. A new waiting claim allows up to 750 ms of that budget for adjacent hook captures to join one batch. The hooks persist each capture immediately. An existing lease, a recovery group, a full batch or a zero-wait claim is delivered immediately when available. Pending events survive budget exhaustion, process exit, disable and rollback. Recovery is offered at most once per 30-minute epoch and at most twice per observed session-hour.
 
 Inspect the current state with:
 

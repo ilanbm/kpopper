@@ -7,6 +7,12 @@ out of the Codex path.
 
 ## Native plugin
 
+For a Git marketplace, use the [sparse install command](../../README.md#codex).
+It includes the commands, guides and metadata while leaving out build fixtures.
+Git cone mode also keeps the root installers and files alongside the selected
+directories. The runtime stays inside the plugin. Check the installed version
+and review its hooks again after changing the package contents.
+
 Install the plugin first. Plugin installation alone does not install or download the
 native runtime, and a globally installed `kpop` is not used by plugin hooks. Run
 `sh "<plugin root>/scripts/install_native.sh"` with the plugin root that `codex plugin add`

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Codex can use a smaller Git marketplace checkout. The Observer can finish
+  its current work after a foreground reply, return to standby with an empty
+  inbox and resume on new evidence without repeated model-driven waits.
+  `observer claim --drain` and `observer complete --compact` report the next
+  action to a worker.
+
 - The checked reader indexes dotted references once per request. It retains
   literal matches inside prose and overlapping identifiers.
 - For authorized read-only lookups, the native Observer can register and stay

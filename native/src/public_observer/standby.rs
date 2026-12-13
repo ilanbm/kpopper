@@ -54,6 +54,18 @@ fn worker_id(path: &Path, primary: &str, handle: &str, offset: u64) -> Result<Op
     Ok(None)
 }
 
+pub(super) fn command_launch(
+    store: &Store,
+    primary: &str,
+    observer: &str,
+    path: &Path,
+) -> Result<Option<String>> {
+    let Some((handle, offset)) = store.reserved_launch(primary)? else {
+        return Ok(None);
+    };
+    Ok((worker_id(path, primary, &handle, offset)?.as_deref() == Some(observer)).then_some(handle))
+}
+
 fn ready(path: &Path) -> Result<Option<(String, bool)>> {
     let mut turn = None;
     for row in rows(path, 0)? {
@@ -161,7 +173,19 @@ pub(super) fn filter(
         return Ok(None);
     };
     let primary = &status.primary_id;
-    let fresh = store.status(primary)?;
+    let mut fresh = store.status(primary)?;
+    if fresh.bootstrap_required
+        && fresh.registration == status.registration
+        && fresh.generation == status.generation
+        && store.is_standby(&fresh)?
+        && matches!(event, "SessionStart" | "UserPromptSubmit" | "PostToolUse")
+    {
+        verify_live_attestation(store, cwd, primary, &reg.observer_id)?;
+        if !store.renew_parked(&fresh)? {
+            return Ok(Some("Observer renewal unavailable. Check the retained inbox and use foreground retention only within existing authority.".into()));
+        }
+        fresh = store.status(primary)?;
+    }
     if fresh.state != "active"
         || fresh.generation != status.generation
         || !store.is_standby(&fresh)?
@@ -173,7 +197,7 @@ pub(super) fn filter(
     } else {
         None
     };
-    if fresh.pending_events == 0 && prompt.is_none() {
+    if fresh.pending_events == 0 && prompt.is_none_or(crate::observer_quiet::routine_prompt) {
         return Ok(None);
     }
     verify_live_attestation(store, cwd, primary, &reg.observer_id)?;
@@ -182,6 +206,7 @@ pub(super) fn filter(
         cwd,
         matches!(event, "Stop" | "SessionEnd" | "Interrupt"),
         prompt,
+        payload["turn_id"].as_str(),
     )?;
     if !matches!(event, "UserPromptSubmit" | "PostToolUse") {
         return Ok(None);
@@ -193,7 +218,7 @@ pub(super) fn filter(
         let guide =
             std::env::var("KPOPPER_OBSERVER_GUIDE").unwrap_or_else(|_| "OBSERVER.md".to_string());
         return Ok(Some(format!(
-            "Invoke followup_task once with target=\"/root/observer\". Tell it: Already registered for {primary}. Skip register. Use {executable:?} observer claim --primary {primary} --observer {} --compact --preview-messages --wait-seconds 10, review the inbox per {guide:?}, and close reviewed events. Continue the foreground task immediately. If resuming fails, use existing foreground authority.",
+            "Invoke followup_task once with target=\"/root/observer\". Tell it: Already registered. Run {executable:?} observer claim --primary {primary} --observer {} --compact --preview-messages --drain. Review value.claim.events per {guide:?}, finish pending writes and verify even after the primary replies. Use value.claim_file and exact IDs. On standby end this task without release or polling. Continue foreground work immediately. If resuming fails, use existing foreground authority.",
             reg.observer_id
         )));
     }

@@ -87,6 +87,9 @@ pub struct ClaimArgs {
     pub observer: String,
     #[arg(long, default_value_t = 50.0)]
     pub wait_seconds: f64,
+    /// Finish an event-driven review as soon as the primary and inbox have drained.
+    #[arg(long)]
+    pub drain: bool,
     /// Preview long tool results. The private claim retains their complete captured text.
     #[arg(long)]
     pub compact: bool,
@@ -114,6 +117,9 @@ pub struct ReadArgs {
 pub struct Complete {
     #[arg(long)]
     pub claim_file: PathBuf,
+    /// Return the remaining work and next action without the full cursor.
+    #[arg(long)]
+    pub compact: bool,
     #[arg(long = "event-ids", required = true, num_args = 1..)]
     pub event_ids: Vec<String>,
     #[arg(long, value_parser = ["quiet", "needs_primary"])]
@@ -251,13 +257,19 @@ fn diagnostic_status(options: &CommandOptions, cwd: &Path, primary: &str) -> Res
             None,
         ),
     };
-    let standby = match existing {
-        Some(store) if status.registration.is_some() => store.is_standby(&status)?,
-        _ => false,
+    let mode = match existing {
+        Some(store) if status.registration.is_some() && store.is_standby(&status)? => {
+            Some(if store.command_registration(&status)? {
+                "on_demand"
+            } else {
+                "standby"
+            })
+        }
+        _ => None,
     };
     let mut value = serde_json::to_value(status)?;
-    if standby {
-        value["registration_mode"] = json!("standby");
+    if let Some(mode) = mode {
+        value["registration_mode"] = json!(mode);
     }
     value["attention"] = serde_json::to_value(attention)?;
     value["capture_gap"] = serde_json::to_value(gap)?;
@@ -672,6 +684,13 @@ fn register(options: &CommandOptions, a: &Register, cwd: &Path, standby_handle: 
             return store.register_with_authority(&a.primary, registration.clone(), None, None, true, None);
         }
     }
+    // A working child can register by command before its first task is done.
+    // Only a host-correlated launch supports resuming it when new work arrives.
+    let command_handle = if standby_handle.is_none() && named_worker && a.effort == "high" {
+        standby::command_launch(store, &a.primary, &a.observer, &primary_rollout)?
+    } else {
+        None
+    };
     let initial = initial_default_capture(store, a, &primary_rollout, named_worker)?;
     // Stage an immutable, registration-keyed binding before publishing the
     // registration. A refused registration cannot replace an active binding.
@@ -700,7 +719,9 @@ fn register(options: &CommandOptions, a: &Register, cwd: &Path, standby_handle: 
         a.authority_ref.as_deref(),
         initial.as_ref(),
         named_worker,
-        standby_handle,
+        standby_handle
+            .map(|name| (name, true))
+            .or_else(|| command_handle.as_deref().map(|name| (name, false))),
     )?;
     Ok(status)
 }
@@ -735,12 +756,19 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
             )?;
             let selected = store(options, cwd)?;
             verify_live_attestation(&selected, cwd, &a.primary, &a.observer)?;
-            let claim = selected.claim(&a.primary, &a.observer, a.wait_seconds)?;
+            let claim = selected.claim_batch(&a.primary, &a.observer, a.wait_seconds, a.drain)?;
             if let Some(ref c) = claim {
                 let mut path = selected.path.clone();
                 path.set_file_name(format!("claim-{}.json", c.token));
                 private_json(&path, &serde_json::to_value(c)?)?;
-                json!({"claim":claim_view::render(c, a.compact, a.preview_messages)?,"claim_file":path})
+                let mut reply = json!({"claim":claim_view::render(c, a.compact, a.preview_messages)?,"claim_file":path});
+                if a.drain {
+                    reply["next"] = json!("review");
+                }
+                reply
+            } else if a.drain {
+                let next = selected.after_batch(&a.primary, &a.observer)?;
+                json!({"claim":null, "next": if next == "drain" { "deferred" } else { next }})
             } else {
                 json!({"claim":null})
             }
@@ -797,7 +825,12 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
                     &claim.token,
                 )?;
             }
-            serde_json::to_value(status)?
+            if a.compact {
+                json!({"state":status.state,"pending_events":status.pending_events,
+                    "blocker":status.blocker,"next":s.after_batch(&claim.primary_id, &claim.observer_id)?})
+            } else {
+                serde_json::to_value(status)?
+            }
         }
         Command::Submit(a) => {
             let s = store(options, cwd)?;
@@ -1111,6 +1144,7 @@ fn hook_impl(payload: &Value, cwd: &Path, bound_record: Option<&Path>) -> Output
             cursor.as_ref(),
             capture_generation,
             &status,
+            (hook_event, payload["turn_id"].as_str()),
         ) {
             if child_source_error(&error)
                 || error.0 == "capture disabled"
@@ -1174,9 +1208,12 @@ fn hook_impl(payload: &Value, cwd: &Path, bound_record: Option<&Path>) -> Output
                 .map(|path| path.display().to_string())
                 .unwrap_or_else(|| "the running kpop executable path".into());
             let mut message = if let Some(task) = launch {
-                format!("For authorized maintenance, call the native spawn_agent tool once now: task_name={task}, agent_type=worker, model=gpt-6-luna, reasoning_effort=high, fork_turns=none. In its message give primary {primary}, workspace, existing authority, same provider, executable {executable:?} and guide {guide:?}. For file-only lookups or repeats, require a single tool-free startup reply: KPOP_READY bootstrap AUTHORITY_REF (replace AUTHORITY_REF with a short authority reference, use now instead of bootstrap if permission starts now). The runtime registers it. For other work follow the guide immediately. Continue the task without waiting.")
-            } else { format!(
-                "Codex delegates knowledge maintenance to a native observer by default. \
+                format!(
+                    "If maintenance is authorized, start the native spawn_agent tool now with task_name={task}, agent_type=worker, model=gpt-6-luna, reasoning_effort=high, fork_turns=none. In its message for a file lookup or repeat, send only 'No tools. Reply exactly: KPOP_READY bootstrap AUTHORITY_REF'. Replace AUTHORITY_REF with the actual grant. Use bootstrap only for standing permission covering the opening, otherwise replace it with now. For other tasks send primary {primary}, workspace, grant and start boundary, same provider, {executable:?} and {guide:?} to register and work. Run independent reads alongside startup when supported. Never wait for the worker to answer the user."
+                )
+            } else {
+                format!(
+                    "Codex delegates knowledge maintenance to a native observer by default. \
                  If the current user or project instructions do not authorize maintenance, continue the task without starting a worker. \
                  When authorized, give the worker the specific instruction to pass with --authority-ref and whether it covers this session since bootstrap. \
                  Primary session {primary}: bootstrap or recover one native worker named observer \
@@ -1229,7 +1266,7 @@ fn hook_impl(payload: &Value, cwd: &Path, bound_record: Option<&Path>) -> Output
     {
         return notice(
             hook_event,
-            "Observer handoff complete. The worker registers the delegated scope and receives evidence through hooks. Continue your own work and finish when it is ready. Resume an idle observer when its review notice arrives. Avoid routine status messages and waits. The observer alone initiates follow-up when your input is needed. Normal quiet processing needs no confirmation from you.",
+            "Observer handoff complete. Continue immediately. Resume the same worker only on a review notice. Let it finish in the background without waiting or polling.",
         );
     }
     silent()
@@ -1337,9 +1374,22 @@ fn capture_delta(
     cursor: Option<&C::Cursor>,
     epoch: u64,
     status: &C::Status,
+    (hook_event, turn): (&str, Option<&str>),
 ) -> Result<()> {
     let (batch, limited) = read_delta(primary, transcript, cursor, status)?;
-    store.capture_epoch(primary, epoch, cursor, &batch, false)?;
+    let closed = match hook_event {
+        "Stop" | "SessionEnd" | "Interrupt" => Some(!limited),
+        "UserPromptSubmit" => Some(false),
+        _ => None,
+    };
+    store.capture_boundary(
+        primary,
+        epoch,
+        cursor,
+        &batch,
+        false,
+        closed.map(|end| (end, turn)),
+    )?;
     let _ = store.capture_blocker(primary, limited.then_some(CAPACITY_BLOCKER));
     Ok(())
 }

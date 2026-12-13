@@ -917,16 +917,45 @@ fn standby_transcript(
             json!({"type":kind,"name":"exec_command","call_id":"unexpected"}),
         );
     }
-    append_event(
-        &worker,
-        "event_msg",
-        json!({"type":"task_complete","turn_id":"one","last_agent_message":format!("KPOP_READY {scope} project instruction")}),
-    );
+    if scope == "command" {
+        h.ok(
+            &[
+                "observer",
+                "register",
+                "--primary",
+                "parent",
+                "--observer",
+                "child",
+                "--effort",
+                "high",
+                "--authority-ref",
+                "project instruction",
+                "--include-since-bootstrap",
+            ],
+            None,
+            "child",
+        );
+    } else {
+        let reply_scope = if scope == "mid-turn" { "now" } else { scope };
+        append_event(
+            &worker,
+            "event_msg",
+            json!({"type":"task_complete","turn_id":"one","last_agent_message":format!("KPOP_READY {reply_scope} project instruction")}),
+        );
+    }
     append_event(
         &primary,
         "response_item",
         json!({"type":"function_call_output","call_id":"spawn","output":"registered"}),
     );
+    if scope == "mid-turn" {
+        h.event(
+            "PostToolUse",
+            "parent",
+            json!({"transcript_path":primary,"tool_name":"spawn_agent"}),
+        );
+        assert_eq!(standby_status(&h)["state"], "active");
+    }
     append_event(
         &primary,
         "response_item",
@@ -1155,4 +1184,247 @@ fn mismatched_activity_and_tool_using_acknowledgements_cannot_register() {
         );
         assert_eq!(status["pending_events"], 0);
     }
+}
+
+fn drain(h: &Host, wait: &str) -> Value {
+    let reply = h.ok(
+        &[
+            "observer",
+            "claim",
+            "--primary",
+            "parent",
+            "--observer",
+            "child",
+            "--compact",
+            "--preview-messages",
+            "--drain",
+            "--wait-seconds",
+            wait,
+        ],
+        None,
+        "child",
+    );
+    serde_json::from_str::<Value>(&reply).unwrap()["value"].clone()
+}
+
+fn finish_review(h: &Host, batch: &Value, outcome: &str) -> Value {
+    let ids = batch["claim"]["events"].as_array().unwrap();
+    let mut args = vec![
+        "observer",
+        "complete",
+        "--compact",
+        "--claim-file",
+        batch["claim_file"].as_str().unwrap(),
+        "--event-ids",
+    ];
+    args.extend(ids.iter().map(|e| e["id"].as_str().unwrap()));
+    args.extend(["--outcome", outcome, "--reason", "reviewed fixture"]);
+    let reply = h.ok(&args, None, "child");
+    serde_json::from_str::<Value>(&reply).unwrap()["value"].clone()
+}
+
+#[test]
+fn drain_finishes_the_inflight_batch_after_stop_and_resumes_on_new_evidence() {
+    let (h, path) = standby_host("bootstrap", "high", true);
+    let initial = standby_status(&h);
+    let prompt = "Do a private scratch calculation to check the example.";
+    append_event(
+        &path,
+        "response_item",
+        json!({"type":"message","role":"user","content":prompt}),
+    );
+    let wake = h.event(
+        "UserPromptSubmit",
+        "parent",
+        json!({"transcript_path":path,"prompt":prompt}),
+    );
+    assert!(
+        wake.contains("--drain") && wake.contains("followup_task"),
+        "{wake}"
+    );
+    let first = drain(&h, "0");
+    assert_eq!(first["next"], "review");
+    assert_eq!(first["claim"]["events"].as_array().unwrap().len(), 1);
+    append_event(
+        &path,
+        "response_item",
+        json!({"type":"message","role":"assistant","content":"The example adds up."}),
+    );
+    h.event("Stop", "parent", json!({"transcript_path":path}));
+    let more = finish_review(&h, &first, "quiet");
+    assert_eq!(more["pending_events"], 1);
+    assert_eq!(more["next"], "drain");
+    let last = drain(&h, "0");
+    assert_eq!(last["claim"]["events"][0]["text"], "The example adds up.");
+    let done = finish_review(&h, &last, "quiet");
+    assert_eq!(done["next"], "standby");
+    let start = std::time::Instant::now();
+    let empty = drain(&h, "8");
+    assert!(start.elapsed() < std::time::Duration::from_secs(4));
+    assert!(empty["claim"].is_null());
+    assert_eq!(empty["next"], "standby");
+    let state = standby_status(&h);
+    assert_eq!(state["registration"], initial["registration"]);
+    assert_eq!(state["generation"], initial["generation"]);
+    let change = "Correction: the approved count is now 19.";
+    append_event(
+        &path,
+        "response_item",
+        json!({"type":"message","role":"user","content":change}),
+    );
+    let notice = h.event(
+        "UserPromptSubmit",
+        "parent",
+        json!({"transcript_path":path,"prompt":change}),
+    );
+    assert!(notice.contains("followup_task"));
+    let review = drain(&h, "0");
+    assert_eq!(review["claim"]["events"][0]["text"], change);
+    let blocked = finish_review(&h, &review, "needs_primary");
+    assert_eq!(blocked["next"], "attention");
+    assert_eq!(drain(&h, "0")["next"], "attention");
+}
+
+#[test]
+fn drain_never_reports_standby_between_prompt_and_final_capture() {
+    let (h, path) = standby_host("bootstrap", "high", true);
+    let prompt = "Explain this temporary calculation.";
+    append_event(
+        &path,
+        "response_item",
+        json!({"type":"message","role":"user","content":prompt}),
+    );
+    h.event(
+        "UserPromptSubmit",
+        "parent",
+        json!({"transcript_path":path,"prompt":prompt}),
+    );
+    let start = drain(&h, "0");
+    assert_eq!(finish_review(&h, &start, "quiet")["next"], "drain");
+    h.event(
+        "Stop",
+        "parent",
+        json!({"transcript_path":path,"turn_id":"previous"}),
+    );
+    let waiting = drain(&h, "0");
+    assert!(waiting["claim"].is_null());
+    assert_eq!(waiting["next"], "deferred");
+    append_event(
+        &path,
+        "response_item",
+        json!({"type":"message","role":"assistant","content":"The scratch calculation is complete."}),
+    );
+    h.event("Stop", "parent", json!({"transcript_path":path}));
+    assert_eq!(drain(&h, "0")["next"], "review");
+}
+
+#[test]
+fn a_command_worker_only_parks_with_a_matching_resumable_launch() {
+    let (h, _) = standby_host("command", "high", true);
+    assert_eq!(standby_status(&h)["registration_mode"], "on_demand");
+    assert_eq!(drain(&h, "0")["next"], "standby");
+    let (plain, _) = standby_host("command", "high", false);
+    assert!(standby_status(&plain)["registration_mode"].is_null());
+    assert_ne!(drain(&plain, "0")["next"], "standby");
+}
+
+#[test]
+fn a_late_start_never_backfills_a_prompt_or_silently_discards_its_tail() {
+    let (h, path) = standby_host("mid-turn", "high", true);
+    let notice = h.event(
+        "UserPromptSubmit",
+        "parent",
+        json!({"transcript_path":path,"prompt":"Repeat the previous answer."}),
+    );
+    assert!(notice.contains("followup_task"), "{notice}");
+    let batch = drain(&h, "0");
+    assert_eq!(batch["next"], "review");
+    assert!(!batch.to_string().contains("Show name from package.json"));
+    assert!(batch.to_string().contains("fictional-app"));
+}
+
+fn expire_parked(h: &Host) {
+    let key = kpop_native::identity::sha256(
+        h.record()
+            .canonicalize()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .as_bytes(),
+    );
+    let state = h.temp.path().join("private/kpopper/ingestion").join(key);
+    let store =
+        kpop_native::observer_store::Store::existing(&h.record(), Some(&state), &h.workspace)
+            .unwrap()
+            .unwrap();
+    let db = rusqlite::Connection::open(&store.path).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE sessions SET registration_until=0 WHERE primary_id='parent'",
+            [],
+        )
+        .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn the_next_eligible_hook_revalidates_the_parked_worker_after_an_idle_lease() {
+    let (h, path) = standby_host("bootstrap", "high", true);
+    let original = standby_status(&h);
+    expire_parked(&h);
+    assert_eq!(standby_status(&h)["bootstrap_required"], true);
+    let text = "Correction: the owner chose 21 seats.";
+    append_event(
+        &path,
+        "response_item",
+        json!({"type":"message","role":"user","content":text}),
+    );
+    let notice = h.event(
+        "UserPromptSubmit",
+        "parent",
+        json!({"transcript_path":path,"prompt":text}),
+    );
+    assert!(notice.contains("followup_task"), "{notice}");
+    let renewed = standby_status(&h);
+    assert_eq!(renewed["registration"], original["registration"]);
+    assert_eq!(renewed["generation"], original["generation"]);
+    assert_eq!(renewed["state"], "active");
+    assert_eq!(drain(&h, "0")["claim"]["events"][0]["text"], text);
+}
+
+#[test]
+fn a_changed_worker_cannot_regain_a_parked_lease() {
+    let (h, path) = standby_host("bootstrap", "high", true);
+    expire_parked(&h);
+    append_event(
+        &path.with_file_name("rollout-child.jsonl"),
+        "turn_context",
+        json!({"model":"wrong-model","effort":"high","turn_id":"two"}),
+    );
+    let text = "Record the new value.";
+    let notice = h.event(
+        "UserPromptSubmit",
+        "parent",
+        json!({"transcript_path":path,"prompt":text}),
+    );
+    assert!(!notice.contains("followup_task"));
+    assert_ne!(standby_status(&h)["state"], "active");
+}
+
+#[test]
+fn consecutive_wakes_before_the_host_appends_the_prompt_use_distinct_turns() {
+    let (h, path) = standby_host("bootstrap", "high", true);
+    let ask = |turn: &str| {
+        h.event("UserPromptSubmit", "parent",
+        json!({"turn_id":turn, "transcript_path":path, "prompt":"Please record the correction."}))
+    };
+    assert!(ask("two").contains("followup_task"));
+    assert!(!ask("two").contains("followup_task"));
+    h.event(
+        "Stop",
+        "parent",
+        json!({"turn_id":"two", "transcript_path":path}),
+    );
+    assert!(ask("three").contains("followup_task"));
 }

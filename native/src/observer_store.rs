@@ -1018,6 +1018,24 @@ impl Store {
         batch: &C::CaptureBatch,
         activation: bool,
     ) -> Result<C::Status> {
+        self.capture_boundary(
+            primary,
+            expected_capture_generation,
+            expected_cursor,
+            batch,
+            activation,
+            None,
+        )
+    }
+    pub(crate) fn capture_boundary(
+        &self,
+        primary: &str,
+        expected_capture_generation: u64,
+        expected_cursor: Option<&C::Cursor>,
+        batch: &C::CaptureBatch,
+        activation: bool,
+        turn_boundary: Option<(bool, Option<&str>)>,
+    ) -> Result<C::Status> {
         C::check(C::valid_id(primary), "invalid primary id")?;
         batch.validate(primary)?;
         C::check(
@@ -1115,6 +1133,9 @@ impl Store {
             }
         }
         let status = self.status_tx(&tx, primary)?;
+        if let Some((closed, turn)) = turn_boundary {
+            Self::mark_turn(&tx, &status, closed, turn)?;
+        }
         sql(tx.commit())?;
         Ok(status)
     }
@@ -1129,7 +1150,7 @@ impl Store {
         authority: Option<&str>,
         first: Option<&FirstCapture>,
         named_worker: bool,
-        standby_handle: Option<&str>,
+        launch: Option<(&str, bool)>,
     ) -> Result<C::Status> {
         if let Some(reference) = authority {
             C::check(
@@ -1184,7 +1205,7 @@ impl Store {
             sql(tx.commit())?;
             return Ok(prior);
         }
-        if let Some(handle) = standby_handle {
+        if let Some((handle, _)) = launch {
             let expected = self.pending_launch(&tx, primary, None)?;
             C::check(expected.as_ref().is_some_and(|(name, _)| name == handle),
                 "standby launch is stale")?;
@@ -1224,9 +1245,15 @@ impl Store {
         let new_generation = prior.generation + 1;
         let reg = serde_json::to_string(&registration)?;
         sql(tx.execute("UPDATE sessions SET generation=?1,registration_json=?2,registration_until=?3,claim_observer=NULL,claim_generation=NULL,claim_token=NULL,claim_until=NULL,claim_events_json=NULL,blocker=CASE WHEN blocker='observer_attestation_failed' THEN NULL ELSE blocker END WHERE primary_id=?4",params![new_generation as i64,reg,now()+C::REGISTRATION_SECONDS,primary]))?;
-        if let Some(handle) = standby_handle {
-            C::check(named_worker && self.launch_reserved(&tx, primary, prior.generation, handle)?,
-                     "standby launch was not reserved")?;
+        if let Some((handle, acknowledged)) = launch {
+            C::check(
+                named_worker && self.launch_reserved(&tx, primary, prior.generation, handle)?,
+                "standby launch was not reserved",
+            )?;
+            if !acknowledged {
+                sql(tx.execute("INSERT INTO notices(primary_id,generation,fingerprint,offered_at) VALUES(?1,?2,'command-registration',?3)",
+                    params![primary,new_generation,now()]))?;
+            }
             let marker = Self::standby_marker(&registration);
             sql(tx.execute("INSERT INTO notices(primary_id,generation,fingerprint,offered_at) VALUES(?1,?2,?3,?4)",
                 params![primary, new_generation,marker,now()]))?;
@@ -1273,6 +1300,16 @@ impl Store {
         observer: &str,
         wait_seconds: f64,
     ) -> Result<Option<C::Claim>> {
+        self.claim_batch(primary, observer, wait_seconds, false)
+    }
+
+    pub(crate) fn claim_batch(
+        &self,
+        primary: &str,
+        observer: &str,
+        wait_seconds: f64,
+        drain: bool,
+    ) -> Result<Option<C::Claim>> {
         C::check(
             wait_seconds.is_finite() && (0.0..=C::MAX_WAIT_SECONDS).contains(&wait_seconds),
             "invalid observer wait",
@@ -1285,6 +1322,14 @@ impl Store {
         let mut collected_neighbors = false;
         loop {
             if self.idle_claim(primary, observer)? {
+                if drain
+                    && matches!(
+                        self.after_batch(primary, observer)?,
+                        "standby" | "attention"
+                    )
+                {
+                    return Ok(None);
+                }
                 if !wait_tick(deadline) {
                     return Ok(None);
                 }

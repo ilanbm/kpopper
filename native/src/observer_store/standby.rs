@@ -3,6 +3,92 @@
 use super::*;
 
 impl Store {
+    // Commit the foreground boundary and its captured events together. Keep
+    // one turn digest per registration. A late Stop from a previous turn
+    // cannot close a newer turn while the inbox happens to be empty.
+    pub(super) fn mark_turn(
+        tx: &Transaction<'_>,
+        status: &C::Status,
+        closed: bool,
+        turn: Option<&str>,
+    ) -> Result<()> {
+        if status.registration.is_none() {
+            return Ok(());
+        }
+        let key = params![status.primary_id, status.generation];
+        let marker = turn
+            .filter(|id| !id.is_empty() && id.len() <= 256)
+            .map(|id| format!("foreground-turn:{}", crate::identity::sha256(id.as_bytes())));
+        if closed {
+            sql(tx.execute(
+                "INSERT OR IGNORE INTO notices(primary_id,generation,fingerprint,offered_at)
+                 SELECT ?1,?2,'foreground-complete',?3 WHERE NOT EXISTS (
+                    SELECT 1 FROM notices WHERE primary_id=?1 AND generation=?2
+                    AND fingerprint GLOB 'foreground-turn:*' AND fingerprint IS NOT ?4)",
+                params![status.primary_id, status.generation, now(), marker],
+            ))?;
+        } else {
+            sql(tx.execute(
+                "DELETE FROM notices WHERE primary_id=?1 AND generation=?2
+                 AND (fingerprint='foreground-complete' OR fingerprint GLOB 'foreground-turn:*')",
+                key,
+            ))?;
+            if let Some(marker) = marker {
+                sql(tx.execute(
+                    "INSERT INTO notices(primary_id,generation,fingerprint,offered_at)
+                     VALUES(?1,?2,?3,?4)",
+                    params![status.primary_id, status.generation, marker, now()],
+                ))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn command_registration(&self, status: &C::Status) -> Result<bool> {
+        let c = self.connect()?;
+        sql(c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM notices WHERE primary_id=?1 AND generation=?2
+             AND fingerprint='command-registration')",
+            params![status.primary_id, status.generation],
+            |r| r.get(0),
+        ))
+    }
+
+    /// Never infer idleness from a timed-out claim. Check the live registration,
+    /// the entire inbox and unfinished writes in the same read transaction.
+    pub(crate) fn after_batch(&self, primary: &str, observer: &str) -> Result<&'static str> {
+        let mut c = self.connect()?;
+        let tx = sql(c.transaction())?;
+        let status = self.status_tx(&tx, primary)?;
+        let Some(reg) = status.registration.as_ref() else {
+            return Ok("attention");
+        };
+        if status.state != "active" || reg.observer_id != observer || status.authority_ref.is_none()
+        {
+            return Ok("attention");
+        }
+        let (resumable, closed, blocked): (bool, bool, bool) = sql(tx.query_row(
+            "SELECT
+             EXISTS(SELECT 1 FROM notices WHERE primary_id=?1 AND generation=?2 AND fingerprint=?3),
+             EXISTS(SELECT 1 FROM notices WHERE primary_id=?1 AND generation=?2 AND fingerprint='foreground-complete'),
+             activation_required OR capture_gap_json IS NOT NULL OR capture_blocked_cursor_json IS NOT NULL
+             OR EXISTS(SELECT 1 FROM submissions WHERE primary_id=?1 AND state IN
+                       ('known_non_applied','reconciliation_required','project_captured','in_flight'))
+             FROM sessions WHERE primary_id=?1",
+            params![primary, status.generation, Self::standby_marker(reg)],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ))?;
+        Ok(if blocked {
+            "attention"
+        } else if !resumable {
+            "wait"
+        } else if status.pending_events != 0 || !closed {
+            "drain"
+        } else {
+            "standby"
+        })
+    }
+
     pub(super) fn launch_reserved(
         &self,
         tx: &Transaction<'_>,
@@ -54,6 +140,46 @@ impl Store {
             params![status.primary_id,status.generation,Self::standby_marker(reg)],|r|r.get(0)))
     }
 
+    /// An idle worker has no polling loop to keep its registration lease alive.
+    /// The caller re-attests the same worker on a live primary boundary first.
+    /// A claim has a separate lease and must never be renewed by this path.
+    pub(crate) fn renew_parked(&self, previous: &C::Status) -> Result<bool> {
+        let Some(reg) = previous.registration.as_ref() else {
+            return Ok(false);
+        };
+        let Some(_guard) = self.try_writer()? else {
+            return Ok(false);
+        };
+        let mut c = self.connect()?;
+        sql(c.busy_timeout(Duration::from_millis(100)))?;
+        let tx = sql(c.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let current = self.status_tx(&tx, &previous.primary_id)?;
+        if !current.enabled
+            || !current.bootstrap_required
+            || current.generation != previous.generation
+            || current.registration != previous.registration
+            || current.authority_ref.is_none()
+            || current.authority_ref != previous.authority_ref
+            || !matches!(
+                current.blocker.as_deref(),
+                None | Some("observer_missing_with_pending_events")
+            )
+        {
+            return Ok(false);
+        }
+        let changed = sql(tx.execute(
+            "UPDATE sessions SET registration_until=?1 WHERE primary_id=?2
+             AND generation=?3 AND activation_required=0 AND cursor_json IS NOT NULL
+             AND capture_blocked_cursor_json IS NULL AND capture_gap_json IS NULL
+             AND (claim_until IS NULL OR claim_until<=?4)
+             AND EXISTS (SELECT 1 FROM notices WHERE primary_id=?2 AND generation=?3 AND fingerprint=?5)",
+            params![now()+C::REGISTRATION_SECONDS, current.primary_id, current.generation,
+                    now(), Self::standby_marker(reg)],
+        ))?;
+        sql(tx.commit())?;
+        Ok(changed == 1)
+    }
+
     fn standby_launch(tx: &Transaction<'_>, primary: &str, generation: u64) -> Result<String> {
         let receipt: String = sql(tx.query_row(
             "SELECT fingerprint FROM notices WHERE primary_id=?1 AND generation=?2
@@ -89,6 +215,7 @@ impl Store {
         cwd: &Path,
         at_end: bool,
         prompt: Option<&str>,
+        turn: Option<&str>,
     ) -> Result<Option<String>> {
         let Some(_lock) = self.try_writer()? else {
             return Ok(None);
@@ -109,6 +236,23 @@ impl Store {
             .registration
             .as_ref()
             .ok_or_else(|| Error("standby worker unavailable".into()))?;
+        // A previously claimed batch must go back through the claim protocol,
+        // even if its contents would otherwise be locally verifiable.
+        if current.pending_events > 0 {
+            let expired: Option<String> = sql(tx
+                .query_row(
+                    "SELECT claim_token FROM sessions WHERE primary_id=?1
+                 AND claim_token IS NOT NULL AND claim_until<=?2",
+                    params![primary, now()],
+                    |r| r.get(0),
+                )
+                .optional())?;
+            if let Some(token) = expired {
+                return Ok(Some(crate::identity::sha256(
+                    format!("reclaim:{}:{token}", current.generation).as_bytes(),
+                )));
+            }
+        }
         let safe:bool=sql(tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sessions s WHERE s.primary_id=?1 AND s.claim_token IS NULL
              AND s.activation_required=0 AND s.capture_blocked_cursor_json IS NULL AND s.capture_gap_json IS NULL
@@ -175,10 +319,15 @@ impl Store {
         let review = classification.needs_review
             || prompt.is_some_and(|p| !crate::observer_quiet::routine_prompt(p));
         let wake = if review {
-            let first = events
-                .get(classification.completed)
-                .map(|e| e.id.as_str())
-                .unwrap_or("incoming");
+            // UserPromptSubmit may precede the corresponding transcript row.
+            // Two quick turns must not share one global "incoming" cooldown.
+            let first = match events.get(classification.completed) {
+                Some(e) => format!("event:{}", e.id),
+                None => format!(
+                    "incoming:{}",
+                    turn.filter(|v| C::valid_id(v)).unwrap_or("unknown")
+                ),
+            };
             Some(crate::identity::sha256(
                 format!("observer-wake:{}:{first}", current.generation).as_bytes(),
             ))
