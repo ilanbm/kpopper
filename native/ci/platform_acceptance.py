@@ -12,6 +12,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from codex_hook_latency import replay as replay_codex_hooks, verify_budgets
+
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -26,7 +28,7 @@ def snapshot(root):
 
 
 def check_codex_hook_deadlines(binary, env):
-    """Exercise the two synchronous commands with their shipped Codex timeouts."""
+    """Exercise the retained standalone command contracts. The packaged dispatcher is checked separately."""
     timings = {}
     with tempfile.TemporaryDirectory(prefix="kpop-hook-acceptance-") as folder:
         root = Path(folder).resolve()
@@ -88,6 +90,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--hook-samples", type=int, choices=(2, 1000), default=2)
     args = parser.parse_args()
     binary = args.binary.resolve()
     output = args.output.resolve()
@@ -211,10 +214,17 @@ def main():
         "workspace_sha256": snapshot(workspace),
         "commands": commands,
         "codex_hook_seconds": check_codex_hook_deadlines(binary, env),
+        "codex_dispatcher_replay": {
+            state: replay_codex_hooks(binary, state, args.hook_samples, env)
+            for state in ("missing", "disabled", "registered")
+        },
     }
     (output / "manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
+    if args.hook_samples == 1000:
+        for result in manifest["codex_dispatcher_replay"].values():
+            verify_budgets(result)
 
 
 if __name__ == "__main__":

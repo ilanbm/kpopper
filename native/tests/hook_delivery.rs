@@ -33,7 +33,7 @@ impl Fixture {
         .unwrap();
         fixture.save(RECORD);
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        for name in ["session_gate.sh", "hook.sh", "native_runtime.sh"] {
+        for name in ["session_gate.sh", "hook.sh", "native_runtime.sh", "native_path.sh"] {
             fs::create_dir_all(fixture.scripts()).unwrap();
             fs::copy(
                 repo.join("scripts").join(name),

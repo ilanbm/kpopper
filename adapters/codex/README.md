@@ -7,6 +7,12 @@ out of the Codex path.
 
 ## Native plugin
 
+For a Git marketplace, use the [sparse install command](../../README.md#codex).
+It includes the commands, guides and metadata while leaving out build fixtures.
+Git cone mode also keeps the root installers and files alongside the selected
+directories. The runtime stays inside the plugin. Check the installed version
+and review its hooks again after changing the package contents.
+
 Install the plugin first. Plugin installation alone does not install or download the
 native runtime, and a globally installed `kpop` is not used by plugin hooks. Run
 `sh "<plugin root>/scripts/install_native.sh"` with the plugin root that `codex plugin add`
@@ -15,54 +21,61 @@ new task. All commands in `plugin-hooks.json`,
 including prompt diagnostics, invoke the exact native package binary under `$PLUGIN_ROOT`.
 
 
-The Codex package loads the shared skill and these hooks:
+Each of the nine Codex events invokes one packaged native dispatcher. The initial
+handoff contains the active reader command and the session identity. A checked
+`context` or `session view` retrieves evidence on demand. File lookups and replies
+based on the current conversation can proceed directly.
 
-| Event | Behavior |
+| Event | Work |
 |---|---|
-| `SessionStart` | Canonical opening or its bound recovery route, attention items, and existing ingestion/watch/grounding hooks |
-| `PostToolUse` | Complete managed context frames, grounding/follow-up checks, and asynchronous ingestion/watch delivery |
-| `UserPromptSubmit` | Refresh changed sources behind the last acknowledged view, or report unavailable evidence; record diagnostics, session gate, abandoned-read cleanup, and asynchronous ingestion/watch delivery |
-| `Stop` | Passive verification of retained frames and completed-answer citations; no new model turn |
-| `PreCompact`, `PostCompact`, `Interrupt` | Invalidate reusable continuation state so the next read uses a full checkpoint |
+| SessionStart | Establish the workspace, checked reader and authorized Observer bootstrap. |
+| UserPromptSubmit | Refresh an active checked read and deliver pending diagnostics and notices. |
+| PreToolUse | Resolve a requested Observer launch and route supported messages to its registered worker. |
+| PostToolUse | Capture authorized evidence, deliver managed frames, and check due notices. |
+| Stop | Passively confirm the completed answer and capture the final evidence. |
+| PreCompact, PostCompact, Interrupt | Invalidate transient continuation state. |
+| SessionEnd | Close the capture boundary. |
 
-Canonical views and automatic anchors are enabled by default on the managed Codex
-route. Delta delivery remains experimental and off. The continuation hook has its
-own native byte/token guards; its PostToolUse and UserPromptSubmit definitions use
-`additionalContextLimit: 0` to avoid a second truncation of a complete frame.
-The prompt refresh has a 15-second timeout. It can report unavailable evidence
-only when the host runs the hook and lets it finish. A disabled, killed, crashed
-or timed-out hook cannot guarantee that a warning reaches the model; reopen and
-read current evidence when hook delivery is unavailable.
-See the [upgrade controls](../../docs/context-upgrade.md) and
-[conversation lifecycle](../../docs/session-lifecycle.md).
+Ordinary notifications wait for an eligible prompt or tool boundary. A native
+delivery job may carry an authorized actionable finding on a supported host.
+The durable inbox retains signals across process exit and compaction. `kpop
+ingest pending` reads current reports. `kpop ingest receipt --epoch E ID` checks
+the current recipient's delivery state. Add `--acknowledge` after that recipient
+reads the notice. Emitting hook output records an attempt. Report resolution
+remains a separate operation.
 
-The ingestion hooks read the queue. `kpop ingest capture` retains an explicit report and starts the
-independent processor. Routine completion emits no hook output. Important results enter the next
-available model request while a turn is active. If the task is idle, Codex queues ordinary async
-hook output until the next user turn; the hook does not start one. See the
-[ingestion contract](../../skills/kpopper/INGESTION.md).
+The [native Observer](../../docs/native-observer.md) owns routine authorized
+retention after registration. The primary can use the checked reader and explicit
+verified writer in either mode. See the [conversation lifecycle](../../docs/session-lifecycle.md)
+for continuation epochs, checked views and source freshness.
 
-When the host exposes native background agents and `send_message_to_thread`, the skill uses
-`capture --notify-task "$CODEX_SESSION_ID"` and dispatches its returned job to a native agent.
-That agent sends only important findings through the ordinary host tool, which can start a turn
-after the primary has finished answering. A live job reserves the event for its recipient so
-the hook does not duplicate the message. Delivery confirmation leaves the graph and durable
-outbox intact; expired or failed jobs retain hook fallback. The
-[native worker contract](../../skills/kpopper/DELIVERY.md) describes the handoff.
+An unfamiliar progress message from a locally verified read can wait in the
+private inbox for the next independent review. The
+[pending and deferred counts](../../docs/native-observer.md#progress-messages-awaiting-review)
+distinguish this case from a fully reviewed session.
 
 Codex requires review and trust of the current hook definitions. Use `/hooks` or the equivalent
 client prompt. Installing the plugin does not bypass that review.
+
+### Roll back a staged installation
+
+For a local plugin installation, the `hooks` field in `.codex-plugin/plugin.json`
+selects its single active manifest. To return to the previous event handlers,
+set the field to `./adapters/codex/compat-plugin-hooks.json` in the staged
+plugin source, reinstall that copy and review the selected commands in a new
+chat. Restore `./adapters/codex/plugin-hooks.json` to resume the nine-event
+dispatcher. Keep the same project and private state directory so that queued
+events, revocation boundaries and delivery receipts remain available.
 
 References: [plugin-bundled hooks](https://learn.chatgpt.com/docs/hooks#plugin-bundled-hooks),
 [background delivery](https://learn.chatgpt.com/docs/hooks#how-background-hooks-run).
 
 ## Plain project configuration
 
-The bundled and plain-project manifests deliver a nonblocking knowledge-handoff reminder
-on the first tool result of each active turn with a record. It covers material findings from
-research and external documents and asks for write-result inspection and affected-ID readback.
-Repeated tools in the same turn are quiet. The passive Stop hook remains unchanged: it verifies
-context continuation, not knowledge completion. An explicit write prohibition still takes priority.
+The project manifest uses the same nine lifecycle events as the bundled plugin.
+Routine tool results are quiet. Authorized explicit writes use the ordinary writer and
+the checked reader can verify the affected IDs. A registered Observer owns automatic
+retention within its authorized scope.
 
 Prepare the same [runtime](../../docs/plugin-runtime.md) before installing project
 hooks: install it into the active checkout's `scripts/runtime/TARGET`; a global CLI does
@@ -99,3 +112,12 @@ Codex uses the [native observer](../../docs/native-observer.md) by default when 
 project has a record and the session authorizes knowledge maintenance. The primary
 delegates to a native worker on its own provider and continues its task. Use
 `kpop observer disable` to opt out for the selected record.
+
+On hosts that require an explicit delegation instruction, an owner can select
+the Observer in project instructions using the conditional delegation paragraph
+in `AGENTS.md.snippet`. The packaged hook supplies a session-specific launch
+name. On a matching spawn, Codex resolves it to `observer` and fills missing
+worker, model, effort and fresh-context arguments. The handle binds to the
+current primary, record, transcript and registration generation. Its
+registration appears in `kpop observer status`
+after the host starts the worker. The startup handoff alone is a request.

@@ -18,13 +18,13 @@ class NativeShellLaunchers(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.plugin = self.root / "plugin with spaces"
         (self.plugin / "scripts/bin").mkdir(parents=True)
-        for name in ("native_runtime.sh", "hook.sh", "session_open.sh", "session_gate.sh", "ingestion_hook.sh", "observer_hook.sh"):
+        for name in ("native_runtime.sh", "native_path.sh", "hook.sh", "session_open.sh", "session_gate.sh", "ingestion_hook.sh", "observer_hook.sh"):
             shutil.copy2(ROOT / "scripts" / name, self.plugin / "scripts" / name)
         for name in ("kpop", "kpopper"):
             shutil.copy2(ROOT / "scripts/bin" / name, self.plugin / "scripts/bin" / name)
         tools = self.tools = self.root / "path tools"
         tools.mkdir()
-        self.write_executable(tools / "uname", '#!/bin/sh\ncase "$1" in -s) echo Darwin;; -m) echo arm64;; esac\n')
+        self.write_executable(tools / "uname", '#!/bin/sh\n[ "$1" = -sm ] && echo "Darwin arm64"\n')
         self.python_called = self.root / "python-called"
         self.write_executable(tools / "python3", '#!/bin/sh\n: > "$PYTHON_CALLED"\nexit 99\n')
         self.write_executable(tools / "kpop", '#!/bin/sh\nprintf "wrong PATH executable"\nexit 99\n')
@@ -147,7 +147,7 @@ class NativeShellLaunchers(unittest.TestCase):
                         result = subprocess.run(command, shell=True, input=json.dumps(payload), text=True,
                                                 capture_output=True, timeout=10, env=env, cwd=self.root)
                         self.assertEqual(result.returncode, 0)
-                        if "session_open.sh" not in command:
+                        if "session_open.sh" not in command and "codex-event SessionStart" not in command:
                             self.assertEqual(result.stdout, "")
                             self.assertIn("not installed", result.stderr)
                             continue
@@ -177,7 +177,7 @@ class NativeShellLaunchers(unittest.TestCase):
         self.assertFalse(self.python_called.exists())
 
     def test_an_unsupported_platform_reaches_the_session_without_an_install_offer(self):
-        self.write_executable(self.tools / "uname", '#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo riscv64;; esac\n')
+        self.write_executable(self.tools / "uname", '#!/bin/sh\n[ "$1" = -sm ] && echo "Linux riscv64"\n')
         result = self.invoke("scripts/session_open.sh", ("--host", "claude"))
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertTrue(result.stdout.startswith("kpopper: unsupported native platform: Linux riscv64\n"
@@ -189,7 +189,7 @@ class NativeShellLaunchers(unittest.TestCase):
 
     def use_platform(self, system, machine):
         self.write_executable(self.tools / "uname",
-                              '#!/bin/sh\ncase "$1" in -s) echo %s;; -m) echo %s;; esac\n' % (system, machine))
+                              '#!/bin/sh\n[ "$1" = -sm ] && echo "%s %s"\n' % (system, machine))
 
     def test_linux_and_windows_platforms_select_their_own_runtime(self):
         for system, machine, target in [
@@ -211,6 +211,26 @@ class NativeShellLaunchers(unittest.TestCase):
                 self.assertEqual((result.returncode, result.stdout), (0, "%s <check>\n" % target), result.stderr)
                 binary.unlink()
         self.assertFalse(self.python_called.exists())
+
+    def test_git_bash_accepts_native_script_paths_outside_the_working_directory(self):
+        self.use_platform("MINGW64_NT-10.0", "x86_64")
+        binary = self.plugin / "scripts/runtime/windows-x86_64/kpop.exe"
+        binary.parent.mkdir(parents=True)
+        self.write_executable(binary, '#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        self.write_executable(self.tools / "cygpath",
+                              '#!/bin/sh\n[ "$1" = -u ] || exit 91\n'
+                              'printf "%s/%s\\n" "$REAL_SCRIPTS" "${2##*\\\\}"\n')
+        for script, arguments, expected in [
+            ("hook.sh", ["codex-event", "SessionStart"], "_codex-event\nSessionStart\n"),
+            ("native_runtime.sh", ["--path"], str(binary) + "\n"),
+        ]:
+            with self.subTest(script=script):
+                # Give the real script the backslash-containing $0 used by Git Bash.
+                native = "C:\\plugin with spaces\\scripts\\" + script
+                run = subprocess.run(["sh", "-c", (self.plugin / "scripts" / script).read_text(),
+                                      native, *arguments], cwd=self.root, text=True, capture_output=True,
+                                     env=dict(self.env, REAL_SCRIPTS=str(self.plugin / "scripts")))
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, ""))
 
     def test_a_windows_package_without_its_runtime_offers_the_powershell_installer(self):
         # The fake names the directory it is given, so the offer shows which one was converted.

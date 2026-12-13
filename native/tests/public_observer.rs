@@ -565,6 +565,90 @@ fn explicit_disable_before_first_codex_session_wins_over_the_default() {
 }
 
 #[test]
+fn registered_worker_can_page_long_messages_without_repeating_the_opening() {
+    let f = Fixture::new();
+    let registration = f.run(
+        &[
+            "register",
+            "--compact",
+            "--primary",
+            "primary",
+            "--observer",
+            "observer",
+            "--primary-rollout",
+            f.transcript.to_str().unwrap(),
+            "--observer-rollout",
+            f.child.to_str().unwrap(),
+            "--effort",
+            "high",
+        ],
+        None,
+        true,
+    );
+    let status = f.run(&["status", "--primary", "primary"], None, true);
+    let value = &registration["value"];
+    assert_eq!(value.as_object().unwrap().len(), 3);
+    for field in ["registration", "generation", "state"] {
+        assert_eq!(value[field], status["value"][field]);
+    }
+    let first = "# AGENTS.md instructions for the project\n".repeat(720);
+    let correction = "Prior value superseded by the signed decision.";
+    let message = format!("{first}{correction}");
+    f.append(&message);
+    writeln!(fs::OpenOptions::new().append(true).open(&f.transcript).unwrap(), "{}",
+        json!({"type":"response_item","timestamp":"2026-11-30T10:00:00Z",
+               "payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":message}]}})).unwrap();
+    f.hook();
+    let base = [
+        "claim",
+        "--compact",
+        "--primary",
+        "primary",
+        "--observer",
+        "observer",
+        "--wait-seconds",
+        "0",
+    ];
+    let plain = f.run(&base, None, true);
+    let mut args = base.to_vec();
+    args.push("--preview-messages");
+    let bounded = f.run(&args, None, true);
+    for role in ["user", "assistant"] {
+        let original = plain["value"]["claim"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["role"] == role && e["text"] == message)
+            .unwrap();
+        let preview = bounded["value"]["claim"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == original["id"])
+            .unwrap();
+        assert!(preview.get("text").is_none());
+        assert_eq!(preview["text_bytes"], message.len());
+        assert!(preview["preview"].as_str().unwrap().len() <= 512);
+        let read = f.run(
+            &[
+                "read",
+                "--claim-file",
+                bounded["value"]["claim_file"].as_str().unwrap(),
+                "--event-id",
+                preview["id"].as_str().unwrap(),
+                "--find",
+                correction,
+            ],
+            None,
+            true,
+        );
+        assert_eq!(read["value"]["match_offset"], first.len());
+        assert_eq!(read["value"]["source_sha256"], original["source_sha256"]);
+        assert_eq!(read["value"]["text_sha256"], preview["text_sha256"]);
+    }
+}
+
+#[test]
 fn compact_claim_keeps_deep_tool_evidence_readable_with_its_original_provenance() {
     let f = Fixture::setup(true);
     let decision = "החלטה מאושרת: רציף שבע";

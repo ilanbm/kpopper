@@ -80,7 +80,7 @@ UNREAD = (
 RECORD_JOB = (
     "tests/__init__.py", "tests/test_skills.py", "tests/test_release.py",
     "tests/test_ci_selection.py", "tests/test_ci_release_flow.py", "tests/test_ci_audit.py", "tests/test_native_release_assets.py",
-    "tests/test_native_launcher.py", "tests/test_hook_delivery.py", ".github/requirements-test.txt",
+    "tests/test_native_launcher.py", "tests/test_hook_delivery.py", "tests/test_codex_observer_usage.py", ".github/requirements-test.txt",
     ".github/scripts/release.py", ".github/scripts/publish_release.py",
     ".github/scripts/publish_crate.py", ".github/scripts/native_assets.py",
     ".github/scripts/release_candidate.py", ".github/scripts/publish_source.py", "tests/test_release_candidate.py",
@@ -99,7 +99,7 @@ PLATFORM_INPUTS = (
     "native/Cargo.toml", "native/Cargo.lock", "native/build.rs", "native/rust-toolchain.toml",
     "native/ci/*", ".github/workflows/native-rust.yml", "install.sh", "install.ps1",
     "scripts/package_native.py", "scripts/collect_rust_licenses.py", "scripts/native-licenses/*",
-    "scripts/install_native.sh", "scripts/native_runtime.sh",
+    "scripts/install_native.sh", "scripts/native_runtime.sh", "scripts/native_path.sh",
     "scripts/reasoning/native/*", "scripts/reasoning/build_runtime.py",
     "scripts/reasoning/third_party/*", ".github/workflows/reasoning-runtime.yml",
     ".github/workflows/reasoning-target.yml", ".claude-plugin/*", ".codex-plugin/*",

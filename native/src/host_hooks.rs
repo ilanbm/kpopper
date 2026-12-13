@@ -129,7 +129,10 @@ fn state_path(sid: &str) -> PathBuf {
 }
 
 fn followup_text(store: &crate::followup_store::Store) -> Result<String> {
-    let mut report = store.scan(3)?;
+    render_followups(store.scan(3)?)
+}
+
+fn render_followups(mut report: J) -> Result<String> {
     if let Some(rows) = report["maintenance_health"]["obligations"].as_array_mut() {
         rows.retain(|row| row["check_state"] != "closed");
     }
@@ -167,6 +170,55 @@ fn followup_text(store: &crate::followup_store::Store) -> Result<String> {
         )?
     ))
 }
+/// A bare workspace has no followup work at a tool boundary.
+pub(crate) fn codex_followups(
+    location: &crate::public_workspace::Location,
+    sid: &str,
+) -> Result<String> {
+    if !crate::followup_store::state_home()?
+        .join("kpopper/followups")
+        .is_dir()
+    {
+        return Ok(String::new());
+    }
+    let store = crate::followup_store::Store::open(&location.workspace)?;
+    let Some(data) = store.load(false)? else {
+        return Ok(String::new());
+    };
+    if data["items"]
+        .as_object()
+        .is_some_and(|items| items.is_empty())
+        && data["daily"]["binding"].is_null()
+    {
+        return Ok(String::new());
+    }
+    let cache = crate::view_continuation::home(sid, true)
+        .ok()
+        .map(|d| d.join("followup-inputs.json"));
+    if let Some(path) = &cache
+        && let Some(raw) = crate::codex_hooks::read_private(path).ok().flatten()
+        && let Ok(stamp) = serde_json::from_slice::<crate::followup_store::HookStamp>(&raw)
+        && stamp.current(&store, &data).unwrap_or(false)
+    {
+        return Ok(String::new());
+    }
+    let (report, stamp) = store.scan_for_hook(&data)?;
+    let text = render_followups(report)?;
+    let delivered = followup_already_offered(&store, sid, &text)?;
+    // Persist only evidence of an already scanned and offered state.
+    if let Some(path) = cache
+        && let Ok(raw) = serde_json::to_vec(&stamp)
+    {
+        let bytes = if raw.len() <= 64 * 1024 {
+            raw.as_slice()
+        } else {
+            b"null"
+        };
+        let _ = crate::codex_hooks::save_private(&path, bytes);
+    }
+    Ok(if delivered { String::new() } else { text })
+}
+
 fn unavailable_followups(discovery: &str, reason: &str) -> String {
     if discovery.contains("Maintenance continuity health is unavailable") {
         discovery.to_owned()
@@ -218,48 +270,7 @@ fn followups(payload: &J) -> Result<Output> {
     if text.is_empty() {
         return Ok(empty());
     }
-    let fingerprint = crate::followup_store::digest(&J::String(text.clone()))?;
-    let already_delivered = (|| -> Result<bool> {
-        fs::create_dir_all(&store.root)?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(store.root.join("ledger.lock"))?;
-        FileExt::lock_exclusive(&lock)?;
-        let path = store.root.join("delivery.yaml");
-        let mut rows = if path.exists() {
-            let decoded = (|| -> Result<Vec<J>> {
-                crate::history_yaml::decode_source_value(&fs::read(&path)?)?
-                    .typed().to_json()?.as_array().cloned()
-                    .filter(|rows| rows.iter().all(|row| row["session"].is_string() && row["fingerprint"].is_string()))
-                    .ok_or_else(|| Error("Invalid followup delivery receipts".into()))
-            })();
-            match decoded {
-                Ok(rows) => rows,
-                Err(_) => {
-                    fs::rename(&path, store.root.join(format!("delivery.corrupt-{}.yaml", uuid::Uuid::new_v4().simple())))?;
-                    vec![]
-                }
-            }
-        } else {
-            vec![]
-        };
-        if rows
-            .iter()
-            .any(|row| row["session"] == owner && row["fingerprint"] == fingerprint)
-        {
-            return Ok(true);
-        }
-        rows.retain(|row| row["session"] != owner);
-        if rows.len() > 127 {
-            rows.drain(..rows.len() - 127);
-        }
-        rows.push(json!({"session":owner,"fingerprint":fingerprint}));
-        atomic_json(&path, &J::Array(rows))?;
-        Ok(false)
-    })();
+    let already_delivered = followup_already_offered(&store, owner, &text);
     match already_delivered {
         Ok(true) => Ok(empty()),
         Ok(false) => Ok(Output {
@@ -286,6 +297,65 @@ fn followups(payload: &J) -> Result<Output> {
             })
         }
     }
+}
+
+fn followup_already_offered(
+    store: &crate::followup_store::Store,
+    owner: &str,
+    text: &str,
+) -> Result<bool> {
+    let fingerprint = crate::followup_store::digest(&J::String(text.to_owned()))?;
+    fs::create_dir_all(&store.root)?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(store.root.join("ledger.lock"))?;
+    FileExt::lock_exclusive(&lock)?;
+    let path = store.root.join("delivery.yaml");
+    let mut rows = if path.exists() {
+        let decoded = (|| -> Result<Vec<J>> {
+            crate::history_yaml::decode_source_value(&fs::read(&path)?)?
+                .typed()
+                .to_json()?
+                .as_array()
+                .cloned()
+                .filter(|rows| {
+                    rows.iter()
+                        .all(|row| row["session"].is_string() && row["fingerprint"].is_string())
+                })
+                .ok_or_else(|| Error("Invalid followup delivery receipts".into()))
+        })();
+        match decoded {
+            Ok(rows) => rows,
+            Err(_) => {
+                fs::rename(
+                    &path,
+                    store.root.join(format!(
+                        "delivery.corrupt-{}.yaml",
+                        uuid::Uuid::new_v4().simple()
+                    )),
+                )?;
+                vec![]
+            }
+        }
+    } else {
+        vec![]
+    };
+    if rows
+        .iter()
+        .any(|row| row["session"] == owner && row["fingerprint"] == fingerprint)
+    {
+        return Ok(true);
+    }
+    rows.retain(|row| row["session"] != owner);
+    if rows.len() > 127 {
+        rows.drain(..rows.len() - 127);
+    }
+    rows.push(json!({"session":owner,"fingerprint":fingerprint}));
+    atomic_json(&path, &J::Array(rows))?;
+    Ok(false)
 }
 
 fn watch_text(notice: &J) -> Result<String> {

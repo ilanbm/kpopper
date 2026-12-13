@@ -260,8 +260,9 @@ mod checkout {
             .to_owned()
     }
 
-    pub const SCRIPTS: [&str; 4] = [
+    pub const SCRIPTS: &[&str] = &[
         "scripts/native_runtime.sh",
+        "scripts/native_path.sh",
         "adapters/gemini/scripts/session-start.sh",
         "adapters/gemini/hooks/hooks.json",
         "adapters/copilot/cli/hook.sh",

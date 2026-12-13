@@ -112,7 +112,9 @@ fn commit_offer(
                 .take(OFFER_LIMIT)
                 .filter_map(|n| n["id"].as_str().map(str::to_owned)),
         );
-        S::save_json(path, &json!({"epoch":epoch, "offered":offered}))?;
+        let mut ledger = S::read_json(path)?.unwrap_or_else(|| json!({"epoch":epoch}));
+        ledger["offered"] = json!(offered);
+        S::save_json(path, &ledger)?;
     }
     Ok(Offer::Delivered(notices))
 }
@@ -153,6 +155,156 @@ fn offer(
             Offer::Refill(survivors) => checked = survivors,
         }
     }
+}
+
+/// Prompt-only delivery exposes durable notice identities. The checked inbox
+/// revalidates the underlying findings when the recipient actually reads them.
+pub(crate) fn poll_codex(cwd: &Path, record: &Path, session: &str) -> Result<String> {
+    let Some(layout) = S::Layout::existing_from(record, None, cwd)? else {
+        return Ok(String::new());
+    };
+    if std::fs::read_dir(layout.root.join("signals"))?
+        .next()
+        .is_none()
+    {
+        return Ok(String::new());
+    }
+    if O::inbox_record(None, cwd)? != layout.record {
+        return Ok(String::new());
+    }
+    let recipient = identity("codex", session);
+    let path = delivery_path(&layout.root, &recipient);
+    let epoch = begin(&layout.root, &recipient, "compact")?;
+    let prior = S::read_json(&path)?.unwrap_or_default();
+    let offered: BTreeSet<&str> = prior["offered"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(J::as_str)
+        .collect();
+    let handled = O::handled_signals(&layout)?;
+    // Only deserialize enough signal envelopes for one offered batch. Resolving
+    // evidence or rebuilding the graph belongs to the checked inbox reader.
+    let mut candidates = Vec::new();
+    for entry in std::fs::read_dir(layout.root.join("signals"))? {
+        let entry = entry?;
+        let file = entry.file_name();
+        let Some(id) = file.to_str().and_then(|n| n.strip_suffix(".json")) else {
+            continue;
+        };
+        if offered.contains(id) || handled["signals"].get(id).is_some() {
+            continue;
+        }
+        let Some(signal) = S::read_json(&entry.path())? else {
+            continue;
+        };
+        crate::require(
+            id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) && signal["id"] == id,
+            "invalid signal identity",
+        )?;
+        let identity = json!({"id":id,"event_id":signal["event_id"]});
+        candidates.extend(D::hook_visible(&layout, session, vec![identity], &epoch)?);
+        if candidates.len() >= OFFER_LIMIT {
+            break;
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(String::new());
+    }
+    let Offer::Delivered(batch) =
+        commit_offer(&layout, &path, &epoch, Some(session), candidates, false)?
+    else {
+        return Ok(String::new());
+    };
+    if batch.is_empty() {
+        return Ok(String::new());
+    }
+    let ids: Vec<_> = batch.iter().take(OFFER_LIMIT).map(|v| &v["id"]).collect();
+    Ok(format!(
+        "KPOPPER_NOTICE {}\nUse kpop ingest pending for the current reports. After reading, acknowledge the received IDs with kpop ingest receipt --acknowledge --epoch {epoch} ID.",
+        json!({"ids":ids,"epoch":epoch})
+    ))
+}
+
+/// Host stdout is only an attempt. Explicit recipient acknowledgement survives
+/// compaction and is independent of resolving the original source report.
+pub fn recipient_receipt(
+    cwd: &Path,
+    record: Option<&Path>,
+    state_dir: Option<&Path>,
+    epoch: &str,
+    ids: &[String],
+    acknowledge: bool,
+) -> Result<J> {
+    let thread = std::env::var("CODEX_THREAD_ID")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let session = std::env::var("CODEX_SESSION_ID")
+        .ok()
+        .filter(|s| !s.is_empty());
+    crate::require(
+        thread.is_none() || session.is_none() || thread == session,
+        "conflicting host recipient identities",
+    )?;
+    let recipient = thread
+        .or(session)
+        .filter(|s| crate::public_session::valid_session(s))
+        .ok_or_else(|| {
+            crate::Error("recipient receipt requires the current Codex session".into())
+        })?;
+    crate::require(
+        !ids.is_empty() && ids.len() <= 128,
+        "supply one to 128 notice IDs",
+    )?;
+    let record = O::inbox_record(record, cwd)?;
+    let layout = S::Layout::existing_from(&record, state_dir, cwd)?
+        .ok_or_else(|| crate::Error("missing delivery state".into()))?;
+    let _guard = S::FileLock::acquire(&layout.root.join("delivery.lock"))?;
+    let path = delivery_path(&layout.root, &identity("codex", &recipient));
+    let mut ledger = S::read_json(&path)?.unwrap_or_default();
+    crate::require(
+        ledger["epoch"] == epoch,
+        "notice recipient generation mismatch",
+    )?;
+    let offered: BTreeSet<_> = ledger["offered"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(J::as_str)
+        .collect();
+    let mut seen: BTreeSet<String> = ledger["acknowledged"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(J::as_str)
+        .map(str::to_owned)
+        .collect();
+    let mut result = serde_json::Map::new();
+    for id in ids {
+        crate::require(
+            id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid notice ID",
+        )?;
+        let signal = S::read_json(&layout.path("signals", id))?
+            .ok_or_else(|| crate::Error("unknown notice".into()))?;
+        crate::require(signal["id"] == *id, "signal filename and identity differ")?;
+        let was_offered = offered.contains(id.as_str());
+        if acknowledge {
+            crate::require(was_offered, "notice was not offered to this recipient")?;
+            seen.insert(id.clone());
+        }
+        let state = if seen.contains(id) {
+            "delivered"
+        } else {
+            D::notice_state(&layout, &recipient, epoch, &signal, was_offered)?
+        };
+        result.insert(id.clone(), json!(state));
+    }
+    if acknowledge {
+        ledger["acknowledged"] = json!(seen);
+        S::save_json(&path, &ledger)?;
+    }
+    Ok(json!({"epoch":epoch,"notices":result}))
 }
 
 fn text(notices: &[J]) -> String {

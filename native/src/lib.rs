@@ -125,6 +125,7 @@ pub mod ingestion_state;
 pub mod observer_contract;
 pub mod observer_capture;
 pub mod observer_store;
+mod observer_quiet;
 pub mod observer_private_files;
 pub mod observer_attestation;
 pub mod public_observer;
@@ -286,6 +287,7 @@ pub mod watch_store;
 
 mod session_settings;
 pub mod session_admin;
+pub mod codex_hooks;
 pub mod host_hooks;
 
 pub mod canonical_view;

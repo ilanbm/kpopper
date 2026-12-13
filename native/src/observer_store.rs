@@ -1,4 +1,5 @@
 //! Private durable inbox and fenced submit state for the native observer.
+mod standby;
 use crate::{
     Error, Result,
     ingestion_state::{self as I, Layout},
@@ -15,6 +16,9 @@ use std::{
 };
 
 const SCHEMA_VERSION: i64 = 5;
+// A pending routing marker, never a completion. Older readers still see and
+// claim every event. Capacity, leases, purge and replay use the original row.
+const DEFERRED_PROGRESS: &str = r#"{"defer":"progress/v1"}"#;
 const DB_NAME: &str = "observer.sqlite3";
 const CAPTURE_BLOCKER_PREFIX: &str = "observer_capture:";
 const CAPTURE_BLOCKER_MAX: usize = 512;
@@ -23,6 +27,7 @@ const CAPTURE_BLOCKER_MAX: usize = 512;
 pub struct Store {
     /// Private SQLite file path, exposed for native runtime diagnostics.
     pub path: PathBuf,
+    pub(crate) record: PathBuf,
     writer_lock: PathBuf,
 }
 
@@ -45,7 +50,7 @@ pub(crate) struct FirstCapture {
 pub(crate) const CAPACITY_BLOCKER: &str =
     "inbox capacity reached; captured prefix retained, drain pending events";
 
-struct WriterLock(File);
+pub(crate) struct WriterLock(File);
 impl WriterLock {
     fn try_acquire(path: &Path) -> Result<Option<Self>> {
         secure_file(path)?;
@@ -179,6 +184,7 @@ impl Store {
         secure_file(&path)?;
         let store = Self {
             path,
+            record: layout.record,
             writer_lock: dir.join("writer.lock"),
         };
         let _ = store.connect()?;
@@ -191,6 +197,7 @@ impl Store {
         secure_file(&path)?;
         let s = Self {
             path,
+            record: layout.record,
             writer_lock: dir.join("writer.lock"),
         };
         if initialize {
@@ -314,9 +321,12 @@ impl Store {
         let registration: Option<C::Registration> =
             registration.map(|s| serde_json::from_str(&s)).transpose()?;
         let cursor: Option<C::Cursor> = cursor.map(|s| serde_json::from_str(&s)).transpose()?;
-        let pending: (u64,u64) = sql(tx.query_row(
-            "SELECT COUNT(*),COALESCE(SUM(text_bytes),0) FROM events WHERE primary_id=?1 AND state IN ('pending','reconciliation_required')",
-            [primary], |r| Ok((r.get::<_,i64>(0)? as u64,r.get::<_,i64>(1)? as u64))
+        let pending: (u64, u64, u64) = sql(tx.query_row(
+            "SELECT COUNT(*),COALESCE(SUM(text_bytes),0),
+                    COUNT(CASE WHEN state='pending' AND outcome_json=?2 THEN 1 END)
+             FROM events WHERE primary_id=?1 AND state IN ('pending','reconciliation_required')",
+            params![primary, DEFERRED_PROGRESS],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         ))?;
         // Historical gaps remain independently visible through capture_gap;
         // they must not mask a current blocker or prevent healthy processing.
@@ -360,6 +370,7 @@ impl Store {
             registration,
             state: state.into(),
             pending_events: pending.0,
+            deferred_progress_events: pending.2,
             pending_bytes: pending.1,
             cursor,
             blocker,
@@ -369,6 +380,30 @@ impl Store {
     fn try_writer(&self) -> Result<Option<WriterLock>> {
         WriterLock::try_acquire(&self.writer_lock)
     }
+    fn bounded_lock(path: &Path) -> Result<WriterLock> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(lock) = WriterLock::try_acquire(path)? {
+                return Ok(lock);
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(Error(
+                    "observer_writer_busy: verify the existing receipt before retry".into(),
+                ));
+            }
+            thread::sleep(left.min(Duration::from_millis(10)));
+        }
+    }
+
+    pub(crate) fn foreground_writer(&self) -> Result<WriterLock> {
+        Self::bounded_lock(&self.writer_lock)
+    }
+
+    pub(crate) fn publication_fence(&self) -> Result<WriterLock> {
+        Self::bounded_lock(&self.writer_lock.with_file_name("publication.lock"))
+    }
+
     fn writer_with_retry(&self) -> Result<Option<WriterLock>> {
         let deadline = std::time::Instant::now() + Duration::from_millis(250);
         loop {
@@ -384,6 +419,7 @@ impl Store {
     }
 
     pub fn enable(&self, authority_ref: &str) -> Result<()> {
+        let _fence = self.publication_fence()?;
         C::check(
             !authority_ref.trim().is_empty() && authority_ref.len() <= 2048,
             "invalid authority reference",
@@ -451,6 +487,7 @@ impl Store {
     }
 
     pub fn disable(&self) -> Result<()> {
+        let _fence = self.publication_fence()?;
         let mut c = self.connect()?;
         let tx = sql(c.transaction_with_behavior(TransactionBehavior::Immediate))?;
         let was_enabled: i64 = sql(tx.query_row(
@@ -482,6 +519,95 @@ impl Store {
     /// This does not attest a child or certify an applied write.
     pub fn owns_routine_retention(&self, primary: &str) -> Result<bool> {
         Ok(self.retention_route(primary)? == RetentionRoute::Observer)
+    }
+
+    fn pending_launch(
+        &self,
+        tx: &Transaction<'_>,
+        primary: &str,
+        live: Option<&C::Cursor>,
+    ) -> Result<Option<(String, i64)>> {
+        let row: Option<(i64, i64, String)> = sql(tx.query_row(
+            "SELECT s.generation,s.capture_generation,s.cursor_json FROM sessions s CROSS JOIN settings cfg
+             WHERE cfg.singleton=1 AND cfg.enabled=1 AND s.primary_id=?1 AND s.activation_required=0
+               AND s.cursor_json IS NOT NULL AND s.registration_json IS NULL
+               AND s.capture_blocked_cursor_json IS NULL
+               AND coalesce(s.blocker,'')<>'observer_attestation_failed'
+               AND substr(coalesce(s.blocker,''),1,length(?2))<>?2",
+            params![primary, CAPTURE_BLOCKER_PREFIX], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional())?;
+        let Some((generation, capture_generation, raw)) = row else {
+            return Ok(None);
+        };
+        let cursor: C::Cursor = serde_json::from_str(&raw)?;
+        if live.is_some_and(|c| {
+            c.source_path != cursor.source_path || c.source_identity != cursor.source_identity
+        }) {
+            return Ok(None);
+        }
+        let Some(record) = self.record.to_str() else {
+            return Ok(None);
+        };
+        let domain = json!([
+            "codex-observer-launch/v1",
+            primary,
+            record,
+            generation,
+            capture_generation,
+            cursor.source_identity
+        ]);
+        let hash = crate::identity::sha256(domain.to_string().as_bytes());
+        Ok(Some((
+            format!("kpopper_observer_{}", &hash[..24]),
+            generation,
+        )))
+    }
+
+    pub(crate) fn bootstrap_task_name(&self, primary: &str) -> Result<Option<String>> {
+        let mut c = self.connect()?;
+        let tx = sql(c.transaction())?;
+        let launch = self.pending_launch(&tx, primary, None)?;
+        sql(tx.commit())?;
+        Ok(launch.map(|(name, _)| name))
+    }
+
+    /// A generation gets one host launch. Only the later native registration grants capture.
+    pub(crate) fn reserve_bootstrap_launch(
+        &self,
+        primary: &str,
+        name: &str,
+        live: &C::Cursor,
+    ) -> Result<bool> {
+        let mut c = self.connect()?;
+        sql(c.busy_timeout(Duration::from_millis(100)))?;
+        let tx = sql(c.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let Some((expected, generation)) = self.pending_launch(&tx, primary, Some(live))? else {
+            return Ok(false);
+        };
+        if name != expected {
+            return Ok(false);
+        }
+        let fingerprint = crate::identity::sha256(name.as_bytes());
+        let inserted = sql(tx.execute(
+            "INSERT OR IGNORE INTO notices(primary_id,generation,fingerprint,offered_at)
+             SELECT ?1,?2,?3,?4 WHERE EXISTS (SELECT 1 FROM notices WHERE primary_id=?1
+                 AND generation=0 AND fingerprint=?5)",
+            params![
+                primary,
+                generation,
+                fingerprint,
+                now(),
+                C::bootstrap_notice_fingerprint()
+            ],
+        ))?;
+        if inserted == 1 {
+            let selected = self.status_tx(&tx,primary)?.cursor.ok_or_else(||Error("missing launch cursor".into()))?;
+            // Scope the lookup to events emitted after this specific request.
+            // The marker is removed by the regular private session purge.
+            sql(tx.execute("INSERT INTO notices(primary_id,generation,fingerprint,offered_at) VALUES(?1,?2,?3,?4)",
+                params![primary, generation, format!("launch-start:{name}:{}", selected.offset), now()]))?;
+        }
+        sql(tx.commit())?;
+        Ok(inserted == 1)
     }
 
     pub(crate) fn retention_route(&self, primary: &str) -> Result<RetentionRoute> {
@@ -899,6 +1025,24 @@ impl Store {
         batch: &C::CaptureBatch,
         activation: bool,
     ) -> Result<C::Status> {
+        self.capture_boundary(
+            primary,
+            expected_capture_generation,
+            expected_cursor,
+            batch,
+            activation,
+            None,
+        )
+    }
+    pub(crate) fn capture_boundary(
+        &self,
+        primary: &str,
+        expected_capture_generation: u64,
+        expected_cursor: Option<&C::Cursor>,
+        batch: &C::CaptureBatch,
+        activation: bool,
+        turn_boundary: Option<(bool, Option<&str>)>,
+    ) -> Result<C::Status> {
         C::check(C::valid_id(primary), "invalid primary id")?;
         batch.validate(primary)?;
         C::check(
@@ -996,11 +1140,14 @@ impl Store {
             }
         }
         let status = self.status_tx(&tx, primary)?;
+        if let Some((closed, turn)) = turn_boundary {
+            Self::mark_turn(&tx, &status, closed, turn)?;
+        }
         sql(tx.commit())?;
         Ok(status)
     }
     pub fn register(&self, primary: &str, registration: C::Registration) -> Result<C::Status> {
-        self.register_with_authority(primary, registration, None, None, false)
+        self.register_with_authority(primary, registration, None, None, false, None)
     }
 
     pub(crate) fn register_with_authority(
@@ -1010,6 +1157,7 @@ impl Store {
         authority: Option<&str>,
         first: Option<&FirstCapture>,
         named_worker: bool,
+        launch: Option<(&str, bool)>,
     ) -> Result<C::Status> {
         if let Some(reference) = authority {
             C::check(
@@ -1064,6 +1212,11 @@ impl Store {
             sql(tx.commit())?;
             return Ok(prior);
         }
+        if let Some((handle, _)) = launch {
+            let expected = self.pending_launch(&tx, primary, None)?;
+            C::check(expected.as_ref().is_some_and(|(name, _)| name == handle),
+                "standby launch is stale")?;
+        }
         if prior.authority_ref.is_none() {
             let reference = authority.ok_or_else(|| {
                 Error(
@@ -1099,6 +1252,21 @@ impl Store {
         let new_generation = prior.generation + 1;
         let reg = serde_json::to_string(&registration)?;
         sql(tx.execute("UPDATE sessions SET generation=?1,registration_json=?2,registration_until=?3,claim_observer=NULL,claim_generation=NULL,claim_token=NULL,claim_until=NULL,claim_events_json=NULL,blocker=CASE WHEN blocker='observer_attestation_failed' THEN NULL ELSE blocker END WHERE primary_id=?4",params![new_generation as i64,reg,now()+C::REGISTRATION_SECONDS,primary]))?;
+        if let Some((handle, acknowledged)) = launch {
+            C::check(
+                named_worker && self.launch_reserved(&tx, primary, prior.generation, handle)?,
+                "standby launch was not reserved",
+            )?;
+            if !acknowledged {
+                sql(tx.execute("INSERT INTO notices(primary_id,generation,fingerprint,offered_at) VALUES(?1,?2,'command-registration',?3)",
+                    params![primary,new_generation,now()]))?;
+            }
+            let marker = Self::standby_marker(&registration);
+            sql(tx.execute("INSERT INTO notices(primary_id,generation,fingerprint,offered_at) VALUES(?1,?2,?3,?4)",
+                params![primary, new_generation,marker,now()]))?;
+            sql(tx.execute("INSERT INTO notices(primary_id,generation,fingerprint,offered_at) VALUES(?1,?2,?3,?4)",
+                params![primary,new_generation,format!("standby-launch:{handle}"), now()]))?;
+        }
         let st = self.status_tx(&tx, primary)?;
         sql(tx.commit())?;
         Ok(st)
@@ -1139,6 +1307,16 @@ impl Store {
         observer: &str,
         wait_seconds: f64,
     ) -> Result<Option<C::Claim>> {
+        self.claim_batch(primary, observer, wait_seconds, false)
+    }
+
+    pub(crate) fn claim_batch(
+        &self,
+        primary: &str,
+        observer: &str,
+        wait_seconds: f64,
+        drain: bool,
+    ) -> Result<Option<C::Claim>> {
         C::check(
             wait_seconds.is_finite() && (0.0..=C::MAX_WAIT_SECONDS).contains(&wait_seconds),
             "invalid observer wait",
@@ -1151,6 +1329,14 @@ impl Store {
         let mut collected_neighbors = false;
         loop {
             if self.idle_claim(primary, observer)? {
+                if drain
+                    && matches!(
+                        self.after_batch(primary, observer)?,
+                        "standby" | "attention"
+                    )
+                {
+                    return Ok(None);
+                }
                 if !wait_tick(deadline) {
                     return Ok(None);
                 }
@@ -1267,6 +1453,15 @@ impl Store {
                 "UPDATE sessions SET claim_observer=?1,claim_generation=?2,claim_token=?3,claim_until=?4,claim_events_json=?5,registration_until=?6 WHERE primary_id=?7",
                 params![observer,generation,token,lease,event_ids,now()+C::REGISTRATION_SECONDS,primary],
             ))?;
+            // When a worker takes responsibility, remove the scheduling hint
+            // under the same lease transaction. A crashed claim stays pending.
+            for event in events.iter().filter(|e| e.kind == "progress") {
+                sql(tx.execute(
+                    "UPDATE events SET outcome_json=NULL
+                     WHERE primary_id=?1 AND event_id=?2 AND state='pending' AND outcome_json=?3",
+                    params![primary, event.id, DEFERRED_PROGRESS],
+                ))?;
+            }
             let claim = C::Claim {
                 primary_id: primary.into(),
                 observer_id: observer.into(),
@@ -1313,27 +1508,37 @@ impl Store {
         Ok(events)
     }
     fn pending_batch(&self, tx: &Transaction<'_>, primary: &str) -> Result<Vec<C::Event>> {
-        let mut stmt=sql(tx.prepare("SELECT event_json FROM events WHERE primary_id=?1 AND state IN ('pending','reconciliation_required') ORDER BY rowid"))?;
-        let raws = sql(stmt.query_map([primary], |r| r.get::<_, String>(0)))?;
+        // Give current evidence first use of the bounded batch. Deliver the
+        // selected events in their original order, including deferred context.
+        let mut stmt = sql(tx.prepare(
+            "SELECT rowid,event_json FROM events WHERE primary_id=?1
+             AND state IN ('pending','reconciliation_required')
+             ORDER BY (outcome_json IS ?2), rowid LIMIT ?3",
+        ))?;
+        let raws = sql(stmt.query_map(
+            params![primary, DEFERRED_PROGRESS, C::MAX_BATCH_EVENTS],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        ))?;
         let mut events = Vec::new();
         let mut bytes = 0usize;
         for raw in raws {
-            let event: C::Event =
-                serde_json::from_str(&raw.map_err(|e| Error(format!("observer_sqlite: {e}")))?)?;
+            let (row_id, raw) = sql(raw)?;
+            let event: C::Event = serde_json::from_str(&raw)?;
             if events.len() >= C::MAX_BATCH_EVENTS || bytes + event.text.len() > C::MAX_BATCH_BYTES
             {
                 break;
             }
             bytes += event.text.len();
-            events.push(event);
+            events.push((row_id, event));
         }
-        Ok(events)
+        events.sort_unstable_by_key(|(row_id, _)| *row_id);
+        Ok(events.into_iter().map(|(_, event)| event).collect())
     }
     // Unknown or in-flight submissions are claimed only as their original immutable
     // event group. Runtime can then find the prepared attempt and reconcile it before
     // asking the model to interpret any new delta.
     fn recovery_group(&self, tx: &Transaction<'_>, primary: &str) -> Result<Option<Vec<C::Event>>> {
-        let first:Option<String>=sql(tx.query_row("SELECT event_id FROM events WHERE primary_id=?1 AND state IN ('pending','reconciliation_required') ORDER BY rowid LIMIT 1",[primary],|r|r.get(0)).optional())?;
+        let first:Option<String>=sql(tx.query_row("SELECT event_id FROM events WHERE primary_id=?1 AND state IN ('pending','reconciliation_required') ORDER BY (outcome_json IS ?2),rowid LIMIT 1",params![primary,DEFERRED_PROGRESS],|r|r.get(0)).optional())?;
         let Some(first) = first else { return Ok(None) };
         let mut stmt=sql(tx.prepare("SELECT prepared_json FROM submissions WHERE primary_id=?1 AND state IN ('in_flight','reconciliation_required') ORDER BY created_at"))?;
         let raws = sql(stmt.query_map([primary], |r| r.get::<_, String>(0)))?;
@@ -2176,6 +2381,14 @@ impl Store {
                 r.observer_id == observer,
                 "observer release identity mismatch",
             )?;
+        } else if let Some((name, epoch)) = self.pending_launch(&tx, primary, None)? {
+            // Explicit release after a confirmed failed host launch permits a new
+            // handoff. Registered workers retain the ordinary release behavior.
+            sql(tx.execute(
+                "DELETE FROM notices WHERE primary_id=?1 AND generation=0 AND fingerprint=?2
+                 AND EXISTS (SELECT 1 FROM notices r WHERE r.primary_id=?1
+                   AND r.generation=?3 AND r.fingerprint=?4)",
+                params![primary,C::bootstrap_notice_fingerprint(),epoch,crate::identity::sha256(name.as_bytes())]))?;
         }
         sql(tx.execute("UPDATE sessions SET registration_json=NULL,registration_until=NULL,claim_observer=NULL,claim_generation=NULL,claim_token=NULL,claim_until=NULL,claim_events_json=NULL,generation=?1 WHERE primary_id=?2",params![(generation+1) as i64,primary]))?;
         let st = self.status_tx(&tx, primary)?;

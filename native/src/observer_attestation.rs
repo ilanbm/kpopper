@@ -15,9 +15,11 @@ pub struct Attestation {
     pub agent_path: Option<String>,
     /// Immutable parent/child session metadata, excluding appended turn contexts.
     pub metadata_sha256: String,
+    /// Scheduling hint only. This is never part of the identity or a claim.
+    pub(crate) recent_turn_in_progress: bool,
 }
 
-fn read_rollout(path: &Path) -> Result<(Value, Vec<Value>)> {
+fn read_rollout(path: &Path) -> Result<(Value, Vec<Value>, bool)> {
     let metadata = fs::symlink_metadata(path)?;
     C::check(
         metadata.file_type().is_file(),
@@ -46,6 +48,7 @@ fn read_rollout(path: &Path) -> Result<(Value, Vec<Value>)> {
         .map_err(|_| Error("rollout is not UTF-8".into()))?;
     let mut metadata = None;
     let mut turns = Vec::new();
+    let mut active_since = None;
     for (line_no, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
@@ -63,11 +66,25 @@ fn read_rollout(path: &Path) -> Result<(Value, Vec<Value>)> {
             }
         } else if row.get("type").and_then(Value::as_str) == Some("turn_context") {
             turns.push(row.get("payload").cloned().unwrap_or(row));
+        } else if row["type"] == "event_msg" {
+            match row["payload"]["type"].as_str() {
+                Some("task_started") => {
+                    active_since = row["timestamp"]
+                        .as_str()
+                        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                        .map(|t| t.timestamp_millis());
+                }
+                Some("task_complete" | "turn_aborted") => active_since = None,
+                _ => (),
+            }
         }
     }
     Ok((
         metadata.ok_or_else(|| Error("rollout has no session_meta".into()))?,
         turns,
+        active_since.is_some_and(|start| {
+            (0..60_000).contains(&(chrono::Utc::now().timestamp_millis() - start))
+        }),
     ))
 }
 
@@ -235,8 +252,8 @@ fn inspect_pinned(
         C::valid_id(primary_id) && C::valid_id(observer_id),
         "invalid rollout identity",
     )?;
-    let (parent, _) = read_rollout(primary_path)?;
-    let (child, turns) = read_rollout(observer_path)?;
+    let (parent, _, _) = read_rollout(primary_path)?;
+    let (child, turns, recent_turn_in_progress) = read_rollout(observer_path)?;
     let observed_parent = parent
         .get("id")
         .and_then(Value::as_str)
@@ -321,6 +338,7 @@ fn inspect_pinned(
         (a, b) => a.or(b).map(str::to_owned),
     };
     Ok(Attestation {
+        recent_turn_in_progress,
         agent_path,
         registration: C::Registration {
             observer_id: observer_id.into(),

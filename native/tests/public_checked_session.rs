@@ -658,3 +658,15 @@ fn pending_proposals_are_idempotent_readable_and_stale_after_source_changes() {
     );
     assert_eq!(fs::read(&file).unwrap(), before);
 }
+
+#[test]
+fn on_demand_view_accepts_the_current_revision_without_a_prior_open() {
+    let dir = fixture();
+    let result = ok(command(dir.path(), "view", true)
+        .args(["--query", "p.a", "--tokens", "8000"]).output().unwrap());
+    let packet: Value = serde_json::from_str(&result).unwrap();
+    assert!(packet["revision"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(result.contains("p.a"));
+    let bad = command(dir.path(), "view", true).args(["--expand","group:/known"]).output().unwrap();
+    assert!(!bad.status.success());
+}

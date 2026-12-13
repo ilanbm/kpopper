@@ -279,7 +279,7 @@ pub struct Service {
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RefreshRead {
-    input: PathBuf,
+    pub(crate) input: PathBuf,
     state: PathBuf,
     project: String,
     profile: Option<PathBuf>,
@@ -1469,16 +1469,16 @@ impl Service {
 
     #[allow(clippy::too_many_arguments)]
     pub fn viewing_with_anchors(&self, revision: &str, ids: &[String], expand: &[String], description_cache: Option<&Path>, describe: bool, query: &str, tokens: Option<usize>, anchors: &[String]) -> Result<String> {
-        self.viewing_internal(revision, ids, expand, description_cache, describe, query, tokens, anchors, None)
+        self.viewing_internal(Some(revision), ids, expand, description_cache, describe, query, tokens, anchors, None)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn viewing_managed(&self, revision: &str, ids: &[String], expand: &[String], description_cache: Option<&Path>, query: &str, tokens: Option<usize>, anchors: &[String], session: Option<&str>, transport: crate::view_continuation::ViewTransport) -> Result<String> {
-        self.viewing_internal(revision, ids, expand, description_cache, false, query, tokens, anchors, Some((session, transport)))
+        self.viewing_internal(Some(revision), ids, expand, description_cache, false, query, tokens, anchors, Some((session, transport)))
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn viewing_internal(&self, revision: &str, ids: &[String], expand: &[String], description_cache: Option<&Path>, describe: bool, query: &str, tokens: Option<usize>, anchors: &[String], managed: Option<(Option<&str>, crate::view_continuation::ViewTransport)>) -> Result<String> {
+    fn viewing_internal(&self, revision: Option<&str>, ids: &[String], expand: &[String], description_cache: Option<&Path>, describe: bool, query: &str, tokens: Option<usize>, anchors: &[String], managed: Option<(Option<&str>, crate::view_continuation::ViewTransport)>) -> Result<String> {
         let total_start = std::time::Instant::now();
         let refresh_enabled = managed.is_some_and(|(session, _)| session.is_some());
         crate::require(!describe || anchors.is_empty(), "anchors are only supported by session view")?;
@@ -1521,6 +1521,7 @@ impl Service {
             // Keep the established ordinary recapture and assessment contract.
             let (capture, _, session) = self.ordinary_session()?;
             let full_start = std::time::Instant::now();
+            let revision = revision.unwrap_or_else(|| session.revision());
             let full = session.canonical_view(revision, &full_request)?;
             profile_view_phase("full_view_for_descriptions", full_start);
             let packet = render(full, &|request| session.canonical_view(revision, request), &capture, true)?;
@@ -1528,12 +1529,16 @@ impl Service {
             (packet, fingerprint, capture)
         } else {
             let capture_start = std::time::Instant::now();
-            let capture = source_capture::capture_source(std::slice::from_ref(&self.input), &self.cwd, self.mode, None)?;
-            profile_view_phase("capture", capture_start);
-            let load_start = std::time::Instant::now();
-            let session = self.store.load(revision, capture.snapshot()?)?;
-            profile_view_phase("retained_assessment_load", load_start);
+            let (capture, session) = if let Some(revision) = revision {
+                let capture = source_capture::capture_source(std::slice::from_ref(&self.input), &self.cwd, self.mode, None)?;
+                let session = self.store.load(revision, capture.snapshot()?)?;
+                (capture, session)
+            } else {
+                self.capture_core_session()?
+            };
+            profile_view_phase("capture_and_assessment", capture_start);
             let full_start = std::time::Instant::now();
+            let revision = revision.unwrap_or_else(|| session.revision());
             let full = session.canonical_view(revision, &full_request)?;
             profile_view_phase("full_view_for_descriptions", full_start);
             let capture = SessionCapture::Record(Box::new(capture));
@@ -1566,7 +1571,13 @@ impl Service {
                 // verified capture; only resolver inputs are verified here.
                 self.refresh_read(fingerprint, &packet, tokens, ordinary)
             }).transpose()?;
-            crate::view_continuation::prepare_output_with_refresh(&self.cwd, session, &packet, &text, self.view_format, transport, reader)
+            let output = crate::view_continuation::prepare_output_with_refresh(&self.cwd, session, &packet, &text, self.view_format, transport, reader.clone())?;
+            if let (Some(session), Some(reader), SessionCapture::Record(source)) = (session, reader, &capture) {
+                let mut guard = source.hook_inputs();
+                if let Some(ref mut g) = guard { g.include(&self.inputs); }
+                let _ = crate::view_continuation::remember_hook_inputs(&self.cwd, session, &reader, guard);
+            }
+            Ok(output)
         } else {
             Ok(text)
         }
@@ -1627,23 +1638,18 @@ pub fn run(options: &Options, cwd: &Path, mode: ReadMode) -> Result<String> {
             },
         ),
         Operation::View => {
-            let revision = crate::view_continuation::resolve_revision(cwd, options.context_session.as_deref(),
-                options.revision.as_deref().ok_or_else(|| error("view requires --revision from open"))?)?;
-            let anchors = if options.anchors.is_empty() && !options.no_auto_anchors && !options.query.trim().is_empty() {
-                crate::view_continuation::automatic_anchors(cwd, options.context_session.as_deref(), &revision)
+            let revision = options.revision.as_deref().map(|r|
+                crate::view_continuation::resolve_revision(cwd, options.context_session.as_deref(), r)).transpose()?;
+            crate::require(revision.is_some() || (options.expand.is_empty() && options.anchors.is_empty()
+                && options.description_cache.is_none()), "saved view handles require their original --revision")?;
+            let anchors = if let Some(revision) = revision.as_deref()
+                && options.anchors.is_empty() && !options.no_auto_anchors && !options.query.trim().is_empty() {
+                crate::view_continuation::automatic_anchors(cwd, options.context_session.as_deref(), revision)
             } else { options.anchors.clone() };
-            service.viewing_managed(
-            &revision,
-            &options.ids,
-            &options.expand,
-            options.description_cache.as_deref(),
-            &options.query,
-            options.tokens,
-            &anchors,
-            options.context_session.as_deref(),
-            options.view_transport,
-        )
-        },
+            service.viewing_internal(revision.as_deref(), &options.ids, &options.expand,
+                options.description_cache.as_deref(), false, &options.query, options.tokens, &anchors,
+                Some((options.context_session.as_deref(), options.view_transport)))
+        }
         Operation::Describe => service.viewing_with_anchors(
             options.revision.as_deref().ok_or_else(|| error("describe requires --revision from open"))?,
             &options.ids, &options.expand, options.description_cache.as_deref(), true,

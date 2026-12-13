@@ -29,6 +29,7 @@ fn target() -> &'static str {
 fn checkout(root: &Path, runtime: bool) -> PathBuf {
     for file in [
         "scripts/native_runtime.sh",
+        "scripts/native_path.sh",
         "adapters/cursor/scripts/gate-open.sh",
         "VERSION",
     ] {

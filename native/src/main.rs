@@ -103,6 +103,11 @@ enum Command {
     Map(kpop_native::public_map::Options),
     #[command(name = "_agent", hide = true)]
     Agent(kpop_native::public_map::AgentOptions),
+    #[command(name = "_codex-event", hide = true)]
+    CodexEvent {
+        #[arg(value_parser = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "PreCompact", "PostCompact", "Interrupt", "SessionEnd"])]
+        event: String,
+    },
     #[command(name = "_hook", hide = true)]
     Hook {
         kind: String,
@@ -256,6 +261,14 @@ struct ConsolidateArgs {
     source_revision: Option<String>,
 }
 impl ConsolidateArgs {
+    fn record_path(subject: &str) -> bool {
+        subject.ends_with(".yaml") || subject.ends_with(".yml")
+    }
+
+    fn record_subject(&self) -> Option<&std::path::Path> {
+        self.subjects.iter().find(|s|Self::record_path(s)).map(std::path::Path::new)
+    }
+
     fn options(&self) -> Result<kpop_native::public_consolidation::Options> {
         let mut options = kpop_native::public_consolidation::Options {
             resolve: self.resolve,
@@ -273,7 +286,7 @@ impl ConsolidateArgs {
             ..Default::default()
         };
         for subject in &self.subjects {
-            if subject.ends_with(".yaml") || subject.ends_with(".yml") {
+            if Self::record_path(subject) {
                 require(options.record.is_none(), "choose one logical record entry")?;
                 options.record = Some(subject.into());
             } else {
@@ -694,6 +707,7 @@ fn run(args: Args) -> Result<Value> {
         | Command::HistoryValidate { .. }
         | Command::HistoryEnvelope { .. }
         | Command::HistoryCapture { .. }
+        | Command::CodexEvent { .. }
         | Command::SessionStart(_)
         | Command::SessionStop(_)
         | Command::SessionContext(_)
@@ -819,6 +833,35 @@ fn main() {
         }
     };
     kpop_native::public_search::disable_write_cache(args.no_cache);
+    if let Command::CodexEvent { event } = &args.command {
+        let result = stdin_bytes()
+            .and_then(|bytes| Ok(serde_json::from_slice(&bytes)?))
+            .and_then(|payload| kpop_native::codex_hooks::dispatch(event, &payload));
+        match result {
+            Ok(output) => {
+                print!("{}", output.stdout);
+                eprint!("{}", output.stderr);
+            }
+            Err(error) => eprintln!("kpopper {event}: {error}"),
+        }
+        return;
+    }
+    let write_destination = match &args.command {
+        Command::Consolidate(cmd) if !cmd.dry_run => Some((cmd.record_subject(),None)),
+        Command::Update(cmd) if !cmd.prepare => Some((cmd.report.record.as_deref(),cmd.report.state_dir.as_deref())),
+        Command::Add(_) | Command::Set(_) | Command::Review(_) | Command::Correct(_) | Command::Answer(_)
+        | Command::Same(_) | Command::Distinct(_) => Some((None,None)),
+        _ => None,
+    };
+    let _foreground = if let Some((record,state)) = write_destination {
+        match kpop_native::codex_hooks::foreground_write(args.workspace.as_deref(),record,state) {
+            Ok(lock) => lock,
+            Err(error) => {
+                eprintln!("{}", json!({"error":error.to_string()}));
+                std::process::exit(2);
+            }
+        }
+    } else { None };
     if let Command::Hook {
         kind,
         host,

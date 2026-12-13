@@ -546,6 +546,31 @@ fn bodies(raw: Option<&[u8]>) -> Result<BTreeMap<String, TypedValue>> {
     }
     Ok(result)
 }
+/// Return only this session's committed subject fingerprints for the selected
+/// record. They establish publication, not the current truth of a claim.
+pub(crate) fn publication_receipt_path(sid: &str, record: &Path) -> Result<Option<PathBuf>> {
+    let home = session_home(&temporary_directory(), sid)?;
+    match fs::symlink_metadata(&home) {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => (),
+        Ok(_) => return Err(Error("invalid session receipt directory".into())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    let origin = crate::project_modes::resolved(record)?;
+    let Some(origin) = origin.to_str() else {
+        return Ok(None);
+    };
+    let path = state_path(&home, &sha256(origin.as_bytes()))?;
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    Ok(Some(path))
+}
+
+pub(crate) fn publication_subjects(path: &Path) -> Map<String, Value> {
+    read_state(path)
+}
+
 /// Subjects of one record file whose current body this session's receipt names, for a
 /// file read directly rather than through a capture. Best effort, like `owned`.
 pub fn owned_in_file(tmp: &Path, sid: &str, file: &Path) -> BTreeSet<String> {

@@ -32,15 +32,147 @@ The CLI returns JSON with `schema: observer/v1` and the command result under `va
 
 The bootstrap hands the worker responsibility for the write and its verification. When Codex returns the observer's native handle, the spawn result carries a one-time reminder that the hooks deliver later evidence automatically. The primary continues its foreground task and can finish before the worker. Routine registration, success and receipts stay quiet. Missing observer with recoverable pending events produces a bootstrap notice. Blockers or findings that need attention use the existing delivery route; notices do not include source snippets and are deduplicated by fingerprint/epoch.
 
+The default worker uses `observer claim --compact --preview-messages` to preview long user, assistant and tool messages. Each preview is at most 512 UTF-8 bytes. The original captured text remains available to the checked claim reader. `observer register --compact` reports the verified registration, its generation and state. This receipt identifies the end of initial setup for measurement.
+
 A compact claim keeps user and assistant messages intact and previews long tool results. Use `observer read --claim-file CLAIM_FILE --event-id ID` to page through the sanitized captured text, or add `--find LITERAL` to locate an exact passage. Offsets refer to UTF-8 bytes within that event. The source range and digest identify its original transcript row. Continue with `next_offset` for pages or `next_match_offset` for further occurrences. The `truncated` flag describes the capture limit. Reads preserve events and write receipts. A failed attestation revokes the worker registration and its claim.
 
 For an enabled record, a Codex pre-tool hook declines a direct message from the primary to its healthy, attested observer. The original conversation and tool results already reach its inbox. A worker records `needs_primary` before requesting an answer. Replies to actionable requests, other agents, status queries, and calls with an unverified target follow the host's usual routing. A write holding the shared writer lock can proceed quietly. A request for the primary from this session remains replyable while another writer owns the lock. Historical capture gaps remain visible in status; current capture failures allow normal contact.
 
 `observer submit --compact` shortens the applied reply by omitting its embedded mutation proof body. The source and receipt identifiers and diagnostics remain in the reply. The writer keeps the complete receipt for `kpop ingest status --event-id ID`, using the raw `value.receipt.event_id` from the submit reply. Non-applied replies keep their full detail.
 
+The Codex dispatcher leaves routine receipts with the registered Observer.
+
+Set `KPOPPER_FOREGROUND_FALLBACK=0` to suppress automatic foreground publication
+hints during a rollout. Explicit reads and writes retain their own authority.
+A competing explicit write can wait up to five seconds for the Observer writer.
+If the writer is busy, check the original event receipt before retrying.
+Publication rechecks the active claim under a final fence shared with record
+opt-out, after the expensive preparation step. An uncertain result stays
+recoverable through the original submission.
+
+### Start the authorized native worker
+
+The Codex opening can issue a session-specific launch name. Use it as the
+`task_name` for the requested spawn. The PreToolUse hook supplies missing
+profile fields and resolves the name to the native `observer` task. A stale
+handle or a conflicting explicit profile produces a routing diagnostic. The
+normal registration still verifies the actual worker, provider and authority.
+One host launch is reserved atomically per handoff. If the host confirms it
+created no child, `kpop observer release --primary PRIMARY --observer observer`
+releases that failed reservation and permits a new handoff. An uncertain launch
+stays reserved while its outcome is checked.
+
+### Read-only standby
+
+On a simple read-only task, the delegated native worker can acknowledge its
+scope in one tool-free response. The dispatcher checks the reserved launch,
+the host's correlated spawn event, the parent and child transcripts, the
+provider, the requested profile and the first completed turn. Only the
+attested worker can activate this registration. Current-only permission
+starts at registration. Standing permission can include the pinned opening.
+The regular command registration remains available.
+
+If a host skips the initial handoff and runs another tool first, the dispatcher
+can offer the same unclaimed launch once more. The primary still checks the
+original permission. A reserved launch never gets a second worker. When the
+first reply was incomplete or the worker used tools before acknowledging, a
+later prompt can request command registration from the same verified worker.
+The recovery request does not authorize capture. When the
+host provides a turn ID, a subsequent turn may request review again for an
+unclaimed event. A live claim remains with its worker. A verified worker turn
+that has just started also suppresses duplicate wake requests while the worker
+prepares to claim. That hint expires after a minute or when the turn ends.
+It never marks evidence as handled.
+
+When a native worker starts with real work, a command registration linked to the
+reserved launch reports `registration_mode: on_demand`. Its registration receipt
+still uses command-based usage accounting. An uncorrelated command registration
+stays on the compatibility path. A worker that acknowledges current-only scope
+keeps that boundary. A fragment missing its initiating user message requires
+review even if later text resembles a simple lookup.
+
+The local check recognizes a narrow set of mechanical requests, such as
+reading a named field from the current package manifest or repeating a
+verified value. It checks the invocation, the captured output and the reply.
+A matching exchange is retained in the private inbox with a quiet outcome.
+A changed value, an unexpected tool, a partial or redacted event, and a
+correction require review. The primary receives a request at an eligible
+boundary to resume the same worker with `followup_task`. A busy writer or
+incomplete exchange can leave pending events. An idle host can service a
+pending request when the next prompt or tool boundary occurs.
+
+### Progress messages awaiting review
+
+The host labels assistant progress separately from the final answer. When a
+routine request, every tool invocation, the retrieved values and the final
+answer all pass local verification, unfamiliar progress messages in that
+exchange wait for the next worker review. The original events keep their IDs,
+text, timestamps and provenance in the private inbox. A finding mentioned only
+in a progress message can therefore wait until a later review. An explicit
+claim by the registered worker also reads those events.
+
+The scheduling decision applies only to complete, unredacted progress events.
+A user correction, an unexpected action, a mismatched result or an incomplete
+exchange still requires review. The worker gets priority for the current work
+when a batch fills, with space left over used for earlier progress. The selected
+events are delivered in transcript order. At inbox capacity the dispatcher
+requests review to preserve room for incoming work.
+
+`observer status` includes `deferred_progress_events` in `pending_events`.
+The deferred count falls when the worker takes a claim. Items remain pending
+until that worker completes them. The usage report keeps the quiet budget
+unresolved while any deferred events await review, even at zero worker tokens.
+An idle worker can therefore coexist with deferred evidence.
+
+`kpop observer status --primary PRIMARY` identifies a standby registration
+with `registration_mode` set to `standby`. The usage report charges the
+attested first acknowledgement to setup and every later worker response to
+ongoing work, including analysis after the primary finishes.
+
+### Background completion
+
+For a complete batch of short events, the drain reply includes `value.batch_ref`.
+Once the worker has reviewed the entire batch as quiet, it can pass that
+reference to `observer complete --reviewed-batch REF --outcome quiet` with
+the original claim file and reason. The reference binds the worker, generation,
+claim token and ordered events. A different batch or a partly completed claim
+cannot reuse it. Previews and split or redacted events require individual IDs.
+Writes and requests for human attention always use explicit event IDs.
+
+The primary can finish while an authorized review, write or verification is
+still running. The worker uses `observer claim --drain` and
+`observer complete --compact`. The returned `value.next` directs it to review
+an assigned batch, drain remaining work, or enter standby. Each prompt opens
+a turn and the final capture records closure in the same inbox transaction.
+Pending evidence, unresolved writes and blockers prevent a clean standby.
+An empty wait at the deadline can report `deferred` without declaring success.
+The worker verifies the writer receipt and reads back the changed evidence
+before ending its task. A subsequent eligible hook can request resumption
+under the same registration. The synchronous foreground hook never joins the
+worker. A host cannot wake a completely idle conversation without a new event.
+After an idle registration expires, an eligible foreground event rechecks the
+original native worker, provider, session and grant before renewing that
+registration. This renewal cannot extend a previous claim's lease.
+
+### Measure startup and ongoing worker usage
+
+For a local trial, save the JSON from `kpop observer status --primary PRIMARY`
+while the worker is registered. Pass that status and the native child rollout
+to `python3 native/ci/codex_observer_usage.py --status STATUS.json --rollout CHILD.jsonl`.
+The report pairs native per-response meters with the first verified registration.
+Setup includes the request that issued that registration. Subsequent claim analysis,
+idle processing and any re-registration count toward ongoing work. A request that
+also classifies or submits work goes in the ongoing total. Cached input is reported
+as part of input. Observe the worker through its final activity to measure the
+complete cost. The tool reports aggregate counts and identifies an unavailable
+boundary when a receipt or meter cannot be assigned.
+Add `--quiet-budget 6000` for the six-message quiet trial. A pending inbox, a blocker, an
+overrun or an unavailable split exits unsuccessfully. A within-budget observation covers the
+recorded usage through the last response meter.
+
 ## Time, recovery and pending work
 
-The worker instructions require it to stop after 30 minutes or 36 consecutive empty waits, whichever comes first. A claim wait is bounded to 50 seconds. A new waiting claim allows up to 750 ms of that budget for adjacent hook captures to join one batch. The hooks persist each capture immediately. An existing lease, a recovery group, a full batch or a zero-wait claim is delivered immediately when available. Pending events survive budget exhaustion, process exit, disable and rollback. Recovery is offered at most once per 30-minute epoch and at most twice per observed session-hour. These limits bound waiting and recovery; they do not guarantee that an idle primary will wake or recover immediately.
+Only compatibility workers without verified resumption wait across turns, for at most 30 minutes or 36 consecutive empty waits. A claim wait is bounded to 50 seconds. A new waiting claim allows up to 750 ms of that budget for adjacent hook captures to join one batch. The hooks persist each capture immediately. An existing lease, a recovery group, a full batch or a zero-wait claim is delivered immediately when available. Pending events survive budget exhaustion, process exit, disable and rollback. Recovery is offered at most once per 30-minute epoch and at most twice per observed session-hour.
 
 Inspect the current state with:
 

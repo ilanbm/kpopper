@@ -1,5 +1,6 @@
 //! Public runtime adapter for the native Codex observer inbox.
 mod claim_view;
+mod standby;
 
 use crate::{
     Error, Result, observer_contract as C,
@@ -58,6 +59,9 @@ pub struct Status {
 }
 #[derive(Clone, Debug, Args)]
 pub struct Register {
+    /// Return the verified registration, generation and state.
+    #[arg(long)]
+    pub compact: bool,
     /// Existing user or project maintenance authority delegated to this primary session.
     #[arg(long)]
     pub authority_ref: Option<String>,
@@ -83,9 +87,15 @@ pub struct ClaimArgs {
     pub observer: String,
     #[arg(long, default_value_t = 50.0)]
     pub wait_seconds: f64,
+    /// Finish an event-driven review as soon as the primary and inbox have drained.
+    #[arg(long)]
+    pub drain: bool,
     /// Preview long tool results. The private claim retains their complete captured text.
     #[arg(long)]
     pub compact: bool,
+    /// Also preview long user and assistant messages in a compact claim.
+    #[arg(long, requires = "compact")]
+    pub preview_messages: bool,
 }
 #[derive(Clone, Debug, Args)]
 pub struct ReadArgs {
@@ -107,7 +117,13 @@ pub struct ReadArgs {
 pub struct Complete {
     #[arg(long)]
     pub claim_file: PathBuf,
-    #[arg(long = "event-ids", required = true, num_args = 1..)]
+    /// Return the remaining work and next action without the full cursor.
+    #[arg(long)]
+    pub compact: bool,
+    /// Confirm that every event shown with this batch reference was reviewed as quiet.
+    #[arg(long, conflicts_with = "event_ids")]
+    pub reviewed_batch: Option<String>,
+    #[arg(long = "event-ids", required_unless_present = "reviewed_batch", num_args = 1..)]
     pub event_ids: Vec<String>,
     #[arg(long, value_parser = ["quiet", "needs_primary"])]
     pub outcome: String,
@@ -207,7 +223,7 @@ fn submit_reply(mut completion: C::Completion, compact: bool) -> Result<Value> {
     Ok(serde_json::to_value(completion)?)
 }
 fn selected_record(options: &CommandOptions, cwd: &Path) -> Result<PathBuf> {
-    Ok(crate::ingestion_orchestration::selected_record(options.record.as_deref(), cwd)?.0)
+    crate::ingestion_orchestration::inbox_record(options.record.as_deref(), cwd)
 }
 
 fn diagnostic_status(options: &CommandOptions, cwd: &Path, primary: &str) -> Result<Value> {
@@ -220,7 +236,7 @@ fn diagnostic_status(options: &CommandOptions, cwd: &Path, primary: &str) -> Res
         return Err(Error("observer requires one record path".into()));
     };
     let existing = Store::existing(record, options.state_dir.as_deref(), cwd)?;
-    let (status, attention, gap) = match existing {
+    let (status, attention, gap) = match &existing {
         Some(store) => (
             store.status(primary)?,
             store.attention(primary)?,
@@ -235,6 +251,7 @@ fn diagnostic_status(options: &CommandOptions, cwd: &Path, primary: &str) -> Res
                 registration: None,
                 state: "missing".into(),
                 pending_events: 0,
+                deferred_progress_events: 0,
                 pending_bytes: 0,
                 cursor: None,
                 blocker: None,
@@ -244,7 +261,20 @@ fn diagnostic_status(options: &CommandOptions, cwd: &Path, primary: &str) -> Res
             None,
         ),
     };
+    let mode = match existing {
+        Some(store) if status.registration.is_some() && store.is_standby(&status)? => {
+            Some(if store.command_registration(&status)? {
+                "on_demand"
+            } else {
+                "standby"
+            })
+        }
+        _ => None,
+    };
     let mut value = serde_json::to_value(status)?;
+    if let Some(mode) = mode {
+        value["registration_mode"] = json!(mode);
+    }
     value["attention"] = serde_json::to_value(attention)?;
     value["capture_gap"] = serde_json::to_value(gap)?;
     Ok(value)
@@ -351,7 +381,12 @@ fn attestation_path(store: &Store, primary: &str, hash: &str) -> Result<PathBuf>
         .path
         .with_file_name(format!("attestation-{primary}-{hash}.json")))
 }
-fn verify_live_attestation(store: &Store, cwd: &Path, primary: &str, observer: &str) -> Result<()> {
+fn verify_live_attestation(
+    store: &Store,
+    cwd: &Path,
+    primary: &str,
+    observer: &str,
+) -> Result<crate::observer_attestation::Attestation> {
     let status = store.status(primary)?;
     let registration = status
         .registration
@@ -372,7 +407,7 @@ fn verify_live_attestation(store: &Store, cwd: &Path, primary: &str, observer: &
         )?;
         return Err(error);
     }
-    Ok(())
+    result
 }
 fn inspect_live_attestation(
     store: &Store,
@@ -565,6 +600,141 @@ fn validate_submission(
     Ok((event_ids, report))
 }
 
+fn apply_observer_report(
+    store: &Store,
+    cwd: &Path,
+    claim: &C::Claim,
+    options: &CommandOptions,
+    payload: &Value,
+) -> Result<Value> {
+    let bytes = serde_json::to_vec(payload)?;
+    let opts = crate::public_update::Options {
+        file: "-".into(),
+        record: Some(store.record.clone()),
+        state_dir: options.state_dir.clone(),
+    };
+    let mut fence = None;
+    let mut checkpoint = |phase: &str| -> Result<()> {
+        match phase {
+            "will_publish" | "prepared" => {
+                if fence.is_none() {
+                    let registration = store
+                        .status(&claim.primary_id)?
+                        .registration
+                        .filter(|r| r.observer_id == claim.observer_id)
+                        .ok_or_else(|| {
+                            Error("observer registration changed before publication".into())
+                        })?;
+                    inspect_live_attestation(
+                        store,
+                        cwd,
+                        &claim.primary_id,
+                        &claim.observer_id,
+                        &registration,
+                    )?;
+                    let guard = store.publication_fence()?;
+                    fence = Some((guard, std::time::Instant::now()));
+                }
+                C::check(
+                    selected_record(options, cwd)? == store.record,
+                    "observer record destination changed",
+                )?;
+                store.validate_claim_input(claim)?;
+                if fence
+                    .as_ref()
+                    .is_some_and(|(_, start)| start.elapsed() >= std::time::Duration::from_secs(5))
+                {
+                    return Err(Error("observer final publication deadline elapsed; reconcile the original attempt".into()));
+                }
+            }
+            "committed" | "advanced_captured" | "recovered" => {
+                fence.take();
+            }
+            _ => (),
+        }
+        Ok(())
+    };
+    let output = crate::public_update::run_guarded(&opts, cwd, Some(&bytes), &mut checkpoint)?;
+    Ok(serde_json::from_str(&output.text)?)
+}
+
+fn register(options: &CommandOptions, a: &Register, cwd: &Path, standby_handle: Option<&str>) -> Result<C::Status> {
+    let (primary_rollout, observer_rollout) =
+        crate::observer_attestation::registration_paths(
+            a.primary_rollout.as_deref().map(|p| absolute(cwd, p)),
+            a.observer_rollout.as_deref().map(|p| absolute(cwd, p)),
+            &a.primary,
+            &a.observer,
+        )?;
+    let proof = crate::observer_attestation::inspect(
+        &primary_rollout,
+        &observer_rollout,
+        &a.primary,
+        &a.observer,
+        &a.effort,
+    )?;
+    let selected = store(options, cwd)?;
+    let store = &selected;
+    let named_worker = proof.agent_path.as_deref() == Some("/root/observer");
+    if standby_handle.is_some() {
+        C::check(named_worker, "standby requires the native observer")?;
+    } else {
+        // A follow-up appends a turn_context and changes the snapshot hash.
+        // Renew the original binding only after validating both the live child
+        // and its exact immutable parent/child metadata.
+        let prior = store.status(&a.primary)?;
+        if !prior.bootstrap_required && store.is_standby(&prior)?
+            && let Some(registration) = prior.registration.as_ref()
+            && registration.observer_id == a.observer
+        {
+            let live = inspect_live_attestation(store, cwd, &a.primary, &a.observer, registration)?;
+            C::check(named_worker && live.metadata_sha256 == proof.metadata_sha256,
+                     "standby observer identity changed")?;
+            return store.register_with_authority(&a.primary, registration.clone(), None, None, true, None);
+        }
+    }
+    // A working child can register by command before its first task is done.
+    // Only a host-correlated launch supports resuming it when new work arrives.
+    let command_handle = if standby_handle.is_none() && named_worker && a.effort == "high" {
+        standby::command_launch(store, &a.primary, &a.observer, &primary_rollout)?
+    } else {
+        None
+    };
+    let initial = initial_default_capture(store, a, &primary_rollout, named_worker)?;
+    // Stage an immutable, registration-keyed binding before publishing the
+    // registration. A refused registration cannot replace an active binding.
+    let binding_path =
+        attestation_path(store, &a.primary, &proof.registration.attestation_sha256)?;
+    private_json(
+        &binding_path,
+        &serde_json::to_value(LiveAttestation {
+            primary_rollout,
+            observer_rollout,
+            metadata_sha256: proof.metadata_sha256,
+            registration_sha256: proof.registration.attestation_sha256.clone(),
+        })?,
+    )?;
+    crate::observer_private_files::remember_attestation(
+        store
+            .path
+            .parent()
+            .ok_or_else(|| Error("observer state has no directory".into()))?,
+        &a.primary,
+        &binding_path,
+    )?;
+    let status = store.register_with_authority(
+        &a.primary,
+        proof.registration,
+        a.authority_ref.as_deref(),
+        initial.as_ref(),
+        named_worker,
+        standby_handle
+            .map(|name| (name, true))
+            .or_else(|| command_handle.as_deref().map(|name| (name, false))),
+    )?;
+    Ok(status)
+}
+
 fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result<Output> {
     let value = match &options.command {
         Command::Enable(a) => {
@@ -581,51 +751,12 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
         }
         Command::Status(a) => diagnostic_status(options, cwd, &a.primary)?,
         Command::Register(a) => {
-            let (primary_rollout, observer_rollout) =
-                crate::observer_attestation::registration_paths(
-                    a.primary_rollout.as_deref().map(|p| absolute(cwd, p)),
-                    a.observer_rollout.as_deref().map(|p| absolute(cwd, p)),
-                    &a.primary,
-                    &a.observer,
-                )?;
-            let proof = crate::observer_attestation::inspect(
-                &primary_rollout,
-                &observer_rollout,
-                &a.primary,
-                &a.observer,
-                &a.effort,
-            )?;
-            let store = store(options, cwd)?;
-            let named_worker = proof.agent_path.as_deref() == Some("/root/observer");
-            let initial = initial_default_capture(&store, a, &primary_rollout, named_worker)?;
-            // Stage an immutable, registration-keyed binding before publishing the
-            // registration. A refused registration cannot replace an active binding.
-            let binding_path =
-                attestation_path(&store, &a.primary, &proof.registration.attestation_sha256)?;
-            private_json(
-                &binding_path,
-                &serde_json::to_value(LiveAttestation {
-                    primary_rollout,
-                    observer_rollout,
-                    metadata_sha256: proof.metadata_sha256,
-                    registration_sha256: proof.registration.attestation_sha256.clone(),
-                })?,
-            )?;
-            crate::observer_private_files::remember_attestation(
-                store
-                    .path
-                    .parent()
-                    .ok_or_else(|| Error("observer state has no directory".into()))?,
-                &a.primary,
-                &binding_path,
-            )?;
-            serde_json::to_value(store.register_with_authority(
-                &a.primary,
-                proof.registration,
-                a.authority_ref.as_deref(),
-                initial.as_ref(),
-                named_worker,
-            )?)?
+            let status = register(options, a, cwd, None)?;
+            if a.compact {
+                json!({"state":status.state, "generation":status.generation, "registration":status.registration})
+            } else {
+                serde_json::to_value(status)?
+            }
         }
         Command::Claim(a) => {
             C::check(
@@ -634,12 +765,22 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
             )?;
             let selected = store(options, cwd)?;
             verify_live_attestation(&selected, cwd, &a.primary, &a.observer)?;
-            let claim = selected.claim(&a.primary, &a.observer, a.wait_seconds)?;
+            let claim = selected.claim_batch(&a.primary, &a.observer, a.wait_seconds, a.drain)?;
             if let Some(ref c) = claim {
                 let mut path = selected.path.clone();
                 path.set_file_name(format!("claim-{}.json", c.token));
                 private_json(&path, &serde_json::to_value(c)?)?;
-                json!({"claim":claim_view::render(c, a.compact)?,"claim_file":path})
+                let mut reply = json!({"claim":claim_view::render(c, a.compact, a.preview_messages)?,"claim_file":path});
+                if a.drain {
+                    reply["next"] = json!("review");
+                    if let Some(reference) = claim_view::batch_ref(c)? {
+                        reply["batch_ref"] = json!(reference);
+                    }
+                }
+                reply
+            } else if a.drain {
+                let next = selected.after_batch(&a.primary, &a.observer)?;
+                json!({"claim":null, "next": if next == "drain" { "deferred" } else { next }})
             } else {
                 json!({"claim":null})
             }
@@ -660,9 +801,19 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
             let s = store(options, cwd)?;
             let claim: C::Claim = serde_json::from_value(private_read(&s, cwd, &a.claim_file)?)?;
             verify_live_attestation(&s, cwd, &claim.primary_id, &claim.observer_id)?;
-            C::check(!a.event_ids.is_empty(), "at least one event id is required")?;
-            let positions = a
-                .event_ids
+            let event_ids = if let Some(reference) = &a.reviewed_batch {
+                C::check(
+                    a.outcome == "quiet"
+                        && a.event_ids.is_empty()
+                        && claim_view::batch_ref(&claim)?.as_ref() == Some(reference),
+                    "reviewed batch must match this complete quiet claim",
+                )?;
+                claim.events.iter().map(|event| event.id.clone()).collect()
+            } else {
+                a.event_ids.clone()
+            };
+            C::check(!event_ids.is_empty(), "at least one event id is required")?;
+            let positions = event_ids
                 .iter()
                 .map(|id| {
                     claim
@@ -677,7 +828,7 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
                 "completion event IDs must preserve claim order",
             )?;
             let completion = C::Completion {
-                event_ids: a.event_ids.clone(),
+                event_ids,
                 outcome: if a.outcome == "quiet" {
                     C::Outcome::Quiet
                 } else {
@@ -696,7 +847,13 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
                     &claim.token,
                 )?;
             }
-            serde_json::to_value(status)?
+            if a.compact {
+                json!({"state":status.state,"pending_events":status.pending_events,
+                    "deferred_progress_events": status.deferred_progress_events,
+                    "blocker":status.blocker,"next":s.after_batch(&claim.primary_id, &claim.observer_id)?})
+            } else {
+                serde_json::to_value(status)?
+            }
         }
         Command::Submit(a) => {
             let s = store(options, cwd)?;
@@ -718,16 +875,7 @@ fn execute(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> Result
                 &ids,
                 attempt,
                 &json!({"report":report,"selections":envelope["selections"]}),
-                |payload| {
-                    let bytes = serde_json::to_vec(payload)?;
-                    let opts = crate::public_update::Options {
-                        file: "-".into(),
-                        record: options.record.clone(),
-                        state_dir: options.state_dir.clone(),
-                    };
-                    let out = crate::public_update::run(&opts, cwd, Some(&bytes))?;
-                    serde_json::from_str(&out.text).map_err(Into::into)
-                },
+                |payload| apply_observer_report(&s, cwd, &claim, options, payload),
             )?;
             if s.claim_drained(&claim)? {
                 crate::observer_private_files::cleanup_claim(
@@ -789,6 +937,14 @@ pub fn dispatch(options: &CommandOptions, cwd: &Path, stdin: Option<&[u8]>) -> O
 
 /// Root-only hook entry point. Agent payloads are rejected before transcript path access.
 pub fn hook(payload: &Value, cwd: &Path) -> Output {
+    hook_impl(payload, cwd, None)
+}
+
+pub(crate) fn dispatcher_hook(payload: &Value, cwd: &Path, record: &Path) -> Output {
+    hook_impl(payload, cwd, Some(record))
+}
+
+fn hook_impl(payload: &Value, cwd: &Path, bound_record: Option<&Path>) -> Output {
     let silent = || Output {
         stdout: String::new(),
         stderr: String::new(),
@@ -815,7 +971,12 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
         .unwrap_or("SessionStart");
     let active_event = matches!(hook_event, "SessionStart" | "UserPromptSubmit" | "PostToolUse");
     if hook_event == "PreToolUse" {
-        return if healthy_observer_message(payload, cwd, primary).unwrap_or(false) {
+        if let Some(record)=bound_record
+            && matches!(payload["tool_name"].as_str(),Some("followup_task"|"collaboration.followup_task"|"collaborationfollowup_task"))
+            && let Ok(Some(route))=standby::resume_target(payload,primary,cwd,record) {
+            return route;
+        }
+        return if healthy_observer_message(payload, cwd, primary, bound_record).unwrap_or(false) {
             Output {
                 stdout: format!("{}\n", json!({"hookSpecificOutput":{
                     "hookEventName":"PreToolUse", "permissionDecision":"deny",
@@ -836,14 +997,17 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
         .filter(|s| !s.is_empty())
         .map(Path::new);
     let selected = if active_event {
-        inbox_for_primary(cwd, path, primary, fresh_start)
+        inbox_for_primary(cwd, path, primary, fresh_start, bound_record)
     } else {
         Store::for_workspace_hook(cwd)
     };
     let Ok(Some(store)) = selected else {
         return silent();
     };
-    let Ok(status) = store.status(primary) else {
+    if bound_record.is_some_and(|path| path.canonicalize().as_ref().ok() != Some(&store.record)) {
+        return silent();
+    }
+    let Ok(mut status) = store.status(primary) else {
         return silent();
     };
     if !status.enabled {
@@ -989,6 +1153,12 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
             }
         }
     }
+    if bound_record.is_some() && status.bootstrap_required && !fresh_start
+        && let Ok(Some(registered)) = standby::activate(&store, primary, transcript, cwd)
+    {
+        cursor = registered.cursor.clone();
+        status = registered;
+    }
     if status.authority_ref.is_some() {
         if let Err(error) = capture_delta(
             &store,
@@ -997,6 +1167,7 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
             cursor.as_ref(),
             capture_generation,
             &status,
+            (hook_event, payload["turn_id"].as_str()),
         ) {
             if child_source_error(&error)
                 || error.0 == "capture disabled"
@@ -1020,6 +1191,14 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
             return silent();
         }
     }
+    if bound_record.is_some() && status.registration.is_some() {
+        match standby::filter(&store, &status, cwd, hook_event, payload) {
+            Ok(Some(message)) if active_event => return notice(hook_event, &message),
+            Err(error) if active_event => return notice(hook_event, &format!(
+                "The Observer queue needs review ({error}). Inspect observer status before relying on retention.")),
+            _ => (),
+        }
+    }
     // Passive lifecycle callbacks advance capture, but cannot consume a notice
     // or one-time delivery intended for a model turn.
     if !active_event { return silent(); }
@@ -1031,7 +1210,12 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
     }
     let gap = store.capture_gap(primary).ok().flatten();
     let gap_message = "Native observer reactivation excluded transcript beyond the saved capture cursor. The excluded span may include uncaptured enabled-session data as well as the disabled interval. Inspect observer status capture_gap for the source identities and offsets; retention is incomplete for that span.";
-    if status.bootstrap_required {
+    let launch = if status.bootstrap_required && bound_record.is_some() {
+        store.bootstrap_task_name(primary).ok().flatten()
+    } else {
+        None
+    };
+    if status.bootstrap_required && (bound_record.is_none() || launch.is_some()) {
         if store
             .offer_notice(
                 primary,
@@ -1046,8 +1230,13 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
                 .and_then(|path| path.canonicalize().ok().or(Some(path)))
                 .map(|path| path.display().to_string())
                 .unwrap_or_else(|| "the running kpop executable path".into());
-            let mut message = format!(
-                "Codex delegates knowledge maintenance to a native observer by default. \
+            let mut message = if let Some(task) = launch {
+                format!(
+                    "kpopper Observer: only when maintenance is authorized, first call the native spawn_agent tool with task_name={task}, agent_type=worker, model=gpt-6-luna, reasoning_effort=high, fork_turns=none. In its message for lookups or repeats require a FINAL answer only, no tools or commentary, then end the turn. For standing permission from AGENTS.md use KPOP_READY bootstrap AGENTS.md. Name the actual source. For permission starting now use KPOP_READY now followed by its source. For other work send primary {primary}, workspace, grant, start boundary, same provider, {executable:?} and {guide:?} to register and work. Run independent reads alongside startup when supported. Do not wait."
+                )
+            } else {
+                format!(
+                    "Codex delegates knowledge maintenance to a native observer by default. \
                  If the current user or project instructions do not authorize maintenance, continue the task without starting a worker. \
                  When authorized, give the worker the specific instruction to pass with --authority-ref and whether it covers this session since bootstrap. \
                  Primary session {primary}: bootstrap or recover one native worker named observer \
@@ -1058,7 +1247,7 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
                  This single spawn completes your handoff. Hooks automatically deliver this turn and later tool output. \
                  The worker owns writing and cited verification. Answer the foreground task as soon as it is ready. \
                  Leave all subsequent contact to the worker unless the user requests observer status or an actionable issue reaches you."
-            );
+            ) };
             if let Some(attention) = attention_message(&status) {
                 message.push(' ');
                 message.push_str(attention);
@@ -1068,6 +1257,33 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
                 message.push_str(gap_message);
             }
             return notice(hook_event, &message);
+        }
+        if hook_event == "UserPromptSubmit"
+            && launch.is_some()
+            && let Ok(Some(recovery)) = standby::recover_unregistered(&store, primary, transcript)
+        {
+            return notice(hook_event, &recovery);
+        }
+        // The host can proceed straight to a read without starting the worker.
+        // Offer the same single-use handle once. No new authority or capture is
+        // inferred from tool activity and no reserved launch is repeated.
+        if hook_event == "PostToolUse"
+            && !is_observer_spawn(payload)
+            && let Some(task) = launch
+            && matches!(store.reserved_launch(primary), Ok(None))
+            && store
+                .offer_once(
+                    primary,
+                    &crate::identity::sha256(format!("unclaimed-observer:{task}").as_bytes()),
+                )
+                .unwrap_or(false)
+        {
+            return notice(
+                hook_event,
+                &format!(
+                    "The kpopper Observer handoff is unclaimed. Only if authorized, use spawn_agent now with task_name={task}, agent_type=worker, model=gpt-6-luna, reasoning_effort=high, fork_turns=none and the opening scope instructions. Continue without waiting."
+                ),
+            );
         }
     }
     if let Some(message) = attention_message(&status) {
@@ -1100,7 +1316,7 @@ pub fn hook(payload: &Value, cwd: &Path) -> Output {
     {
         return notice(
             hook_event,
-            "Observer handoff complete. The worker registers the delegated scope and receives evidence through hooks. Continue your own work and finish when it is ready. Do not forward source details, ping the observer, list agents for its status, wait for it or verify its write. The observer alone initiates follow-up when your input is needed. Normal quiet processing needs no confirmation from you.",
+            "Observer handoff complete. Continue immediately. Resume the same worker only on a review notice. Let it finish in the background without waiting or polling.",
         );
     }
     silent()
@@ -1111,10 +1327,14 @@ fn inbox_for_primary(
     transcript: Option<&Path>,
     primary: &str,
     fresh: bool,
+    bound_record: Option<&Path>,
 ) -> Result<Option<Store>> {
     let Some(record) = Store::workspace_record(cwd)? else {
         return Ok(None);
     };
+    if let Some(bound) = bound_record {
+        C::check(record.canonicalize()? == bound.canonicalize()?, "observer record binding changed")?;
+    }
     if let Some(store) = Store::existing(&record, None, cwd)? {
         return Ok(Some(store));
     }
@@ -1204,9 +1424,22 @@ fn capture_delta(
     cursor: Option<&C::Cursor>,
     epoch: u64,
     status: &C::Status,
+    (hook_event, turn): (&str, Option<&str>),
 ) -> Result<()> {
     let (batch, limited) = read_delta(primary, transcript, cursor, status)?;
-    store.capture_epoch(primary, epoch, cursor, &batch, false)?;
+    let closed = match hook_event {
+        "Stop" | "SessionEnd" | "Interrupt" => Some(!limited),
+        "UserPromptSubmit" => Some(false),
+        _ => None,
+    };
+    store.capture_boundary(
+        primary,
+        epoch,
+        cursor,
+        &batch,
+        false,
+        closed.map(|end| (end, turn)),
+    )?;
     let _ = store.capture_blocker(primary, limited.then_some(CAPACITY_BLOCKER));
     Ok(())
 }
@@ -1240,7 +1473,7 @@ fn is_observer_spawn(payload: &Value) -> bool {
 /// Only a direct parent message to its currently attested, healthy worker is
 /// redundant. Unfiltered lists, peer agents, replies to blockers, child-origin
 /// calls and ambiguous or expired bindings retain the host's normal behavior.
-fn healthy_observer_message(payload: &Value, cwd: &Path, primary: &str) -> Result<bool> {
+fn healthy_observer_message(payload: &Value, cwd: &Path, primary: &str, bound_record: Option<&Path>) -> Result<bool> {
     if !matches!(
         payload["tool_name"].as_str(),
         Some("send_message" | "collaboration.send_message" | "collaborationsend_message")
@@ -1249,6 +1482,9 @@ fn healthy_observer_message(payload: &Value, cwd: &Path, primary: &str) -> Resul
     }
     let Some(target) = payload["tool_input"]["target"].as_str() else { return Ok(false) };
     let Some(store) = Store::for_workspace_hook(cwd)? else { return Ok(false) };
+    if bound_record.is_some_and(|path| path.canonicalize().as_ref().ok() != Some(&store.record)) {
+        return Ok(false);
+    }
     let Some(registration) = store.routine_message_recipient(primary)? else { return Ok(false) };
     let by_name = matches!(target, "observer" | "/root/observer");
     if !by_name && target != registration.observer_id {

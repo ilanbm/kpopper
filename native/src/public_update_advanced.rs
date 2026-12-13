@@ -29,7 +29,7 @@ pub(crate) struct Context<'a> {
     pub envelope_sha256: &'a str,
     pub expected_target: Option<&'a J>,
     pub supplied_runtime: Option<&'a crate::reasoning_runtime::Runtime>,
-    pub after_capture: &'a mut dyn FnMut() -> Result<()>,
+    pub checkpoint: &'a mut dyn FnMut(&str) -> Result<()>,
 }
 #[derive(Clone, Copy)]
 struct ReceiptContext<'a> {
@@ -250,6 +250,7 @@ pub(crate) fn capture_prepared_history(
     let receipt_context = ReceiptContext::from(&context);
     context.route.verify()?;
     drop(context.route);
+    (context.checkpoint)("will_publish")?;
     let pending = crate::public_knowledge::import_helper::capture_pending(
         &project,
         &prepared.bundle,
@@ -269,7 +270,7 @@ pub(crate) fn capture_prepared_history(
             )
         },
     )?;
-    (context.after_capture)()?;
+    (context.checkpoint)("advanced_captured")?;
     finish(
         report,
         event,
@@ -662,6 +663,7 @@ pub(crate) fn capture(
     inventory.verify()?;
     context.route.verify()?;
     drop(context.route);
+    (context.checkpoint)("will_publish")?;
     let pending = crate::public_knowledge::import_helper::capture_pending(
         &project,
         &bundle,
@@ -681,7 +683,7 @@ pub(crate) fn capture(
             )
         },
     )?;
-    (context.after_capture)()?;
+    (context.checkpoint)("advanced_captured")?;
     let reason = if map(field(map(&bundle)?, "manifest")?)?
         .get("version")
         .is_some_and(|value| crate::history_contract::is_int(value, "3"))
@@ -799,6 +801,7 @@ pub(crate) fn recover(
     }
     context.route.verify()?;
     drop(context.route);
+    (context.checkpoint)("will_publish")?;
     let pending = crate::public_knowledge::import_helper::capture_pending(
         &project,
         &bundle,
@@ -893,7 +896,7 @@ mod tests {
         });
         let encoded = serde_json::to_vec(&raw).unwrap();
         let report = super::super::parse(&encoded).unwrap();
-        let mut stop = || Err(Error("stop after capture".into()));
+        let stop = || Err(Error("stop after capture".into()));
         assert_eq!(
             capture(
                 &report,
@@ -906,7 +909,7 @@ mod tests {
                     envelope_sha256: "envelope",
                     expected_target: None,
                     supplied_runtime: None,
-                    after_capture: &mut stop,
+                    checkpoint: &mut |phase| if phase == "advanced_captured" { stop() } else { Ok(()) },
                 },
             )
             .unwrap_err().message(),
@@ -920,7 +923,7 @@ mod tests {
                 .is_file()
         );
         fs::remove_file(&source_path).unwrap();
-        let mut after_capture = || Ok(());
+        let after_capture = || Ok(());
         let first: J = serde_json::from_str(
             &recover(
                 &report,
@@ -933,7 +936,7 @@ mod tests {
                     envelope_sha256: "envelope",
                     expected_target: None,
                     supplied_runtime: None,
-                    after_capture: &mut after_capture,
+                    checkpoint: &mut |phase| if phase == "advanced_captured" { after_capture() } else { Ok(()) },
                 },
             )
             .unwrap()

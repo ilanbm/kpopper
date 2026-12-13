@@ -23,6 +23,26 @@ fn validate_envelope(raw: &[u8]) -> Result<J> {
     crate::public_update::validate_report(raw)
 }
 
+/// Select the same canonical record as the writer for private inbox activity.
+/// A read or registration may run in a checkout with read-only Git metadata.
+pub(crate) fn inbox_record(record: Option<&Path>, cwd: &Path) -> Result<PathBuf> {
+    let resolve = || -> Result<PathBuf> {
+        let original = match record {
+            Some(path) => vec![cwd.join(path)],
+            None => crate::public_workspace::records(cwd)?,
+        };
+        require(!original.is_empty(), "inbox requires one record path")?;
+        let selected = crate::project_modes::write_paths(&original, cwd)?;
+        let [one] = selected.as_slice() else {
+            return Err(crate::Error("inbox requires one record path".into()));
+        };
+        crate::project_modes::resolved(one)
+    };
+    let first = resolve()?;
+    require(first == resolve()?, "inbox record selection changed")?;
+    Ok(first)
+}
+
 pub(crate) fn selected_record(record: Option<&Path>, cwd: &Path) -> Result<(PathBuf, J, PathBuf)> {
     let original = if let Some(record) = record {
         vec![cwd.join(record)]
@@ -509,7 +529,7 @@ pub fn status(
     state_dir: Option<&Path>,
     cwd: &Path,
 ) -> Result<Option<J>> {
-    let (record, _, _) = selected_record(record, cwd)?;
+    let record = inbox_record(record, cwd)?;
     let Some(layout) = S::Layout::existing_from(&record, state_dir, cwd)? else {
         return Ok(event_id.map(|_| J::Null).or(Some(J::Array(vec![]))));
     };
@@ -553,7 +573,7 @@ pub(crate) fn pending_candidates(
     cwd: &Path,
     include_handled: bool,
 ) -> Result<(PathBuf, Vec<J>)> {
-    let (record, _, _) = selected_record(record, cwd)?;
+    let record = inbox_record(record, cwd)?;
     let Some(layout) = S::Layout::existing_from(&record, state_dir, cwd)? else {
         return Ok((record, vec![]));
     };
@@ -678,7 +698,7 @@ pub fn acknowledge(
     cwd: &Path,
 ) -> Result<J> {
     require(!ids.is_empty(), "one or more signal IDs are required")?;
-    let (record, _, _) = selected_record(record, cwd)?;
+    let record = inbox_record(record, cwd)?;
     let layout = S::Layout::create_from(&record, state_dir, cwd)?;
     let _lock = S::FileLock::acquire(&layout.root.join("delivery.lock"))?;
     for id in ids {

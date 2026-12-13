@@ -1307,6 +1307,9 @@ pub fn parse_bounded_status(
     }
     let mut events = Vec::new();
     let mut position = offset;
+    // Only the host preamble ahead of the first turn_context is metadata.
+    // User messages with similar text after that boundary remain evidence.
+    let mut before_turn = offset <= meta_end + 1;
     let mut capacity_blocked = false;
     while position < bytes.len() {
         let Some(relative_end) = bytes[position..].iter().position(|b| *b == b'\n') else {
@@ -1323,6 +1326,7 @@ pub fn parse_bounded_status(
         let payload = value.get("payload").unwrap_or(&Value::Null);
         let timestamp = string(&value, "timestamp").map(str::to_owned);
         let row_hash = digest(&bytes[position..end]);
+        if record_type == "turn_context" { before_turn=false; }
         match record_type {
             "session_meta" => {
                 if position != meta_start {
@@ -1339,6 +1343,12 @@ pub fn parse_bounded_status(
                         match role {
                             "user" | "assistant" => {
                                 let text = text_content(payload)?;
+                                let host_context = before_turn && role == "user"
+                                    && (text.starts_with("<environment_context>")
+                                        || (text.starts_with("# AGENTS.md instructions for ")
+                                            && text.contains("\n<INSTRUCTIONS>")))
+                                    && text.trim_end().ends_with("</environment_context>");
+                                before_turn=false;
                                 if !append_events(
                                     &mut events,
                                     primary,
@@ -1348,7 +1358,7 @@ pub fn parse_bounded_status(
                                     end as u64,
                                     &row_hash,
                                     role,
-                                    "message",
+                                    if host_context {"host_context"} else if role=="assistant" && payload["phase"]=="commentary" {"progress"} else {"message"},
                                     &text,
                                     timestamp,
                                     false,

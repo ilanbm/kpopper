@@ -109,7 +109,7 @@ pub(crate) fn glob(pattern: &Path) -> Result<Vec<PathBuf>> {
     paths.sort();
     Ok(paths)
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Observation {
     Bytes(String),
     Unreadable(String),

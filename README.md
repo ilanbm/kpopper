@@ -799,9 +799,15 @@ any client prompts that need your input.
 **In a terminal:**
 
 ```sh
-codex plugin marketplace add ilanbm/kpopper
+codex plugin marketplace add ilanbm/kpopper --sparse .claude-plugin --sparse .codex-plugin --sparse adapters --sparse assets/navigation --sparse docs --sparse examples --sparse hooks --sparse native/shared --sparse native/src --sparse scripts/bin --sparse scripts/native-licenses --sparse scripts/session --sparse skills --sparse tools
 codex plugin add kpopper@kpopper
+codex plugin marketplace upgrade kpopper --json
 ```
+
+The sparse checkout leaves out large test fixtures and build inputs. If your
+client lacks `--sparse`, omit those options. Finish the marketplace refresh
+before installing the native runtime, since it can replace the cached plugin
+directory. Keep the runtime inside the reviewed plugin folder.
 
 Install the native runtime in the plugin root printed by `codex plugin add` using the
 [native runtime setup guide](docs/plugin-runtime.md#install-the-native-runtime).
@@ -994,11 +1000,10 @@ The CLI entry points are `kpop experimental hub` and `kpop experimental annotate
 
 **Context during a conversation**
 
-Codex opens a [canonical view](docs/context-upgrade.md) by default: original bodies
-for the selected evidence, navigation for the rest, and automatic anchors for
-follow-up questions. Full selected views remain the default; incremental delta
-delivery is experimental and off. Other hosts retain their existing opening.
-The persistent record needs no migration for this upgrade.
+Codex starts with the installed reader command. When a question depends on stored
+knowledge, read its checked source with `kpop context`, or open the
+[canonical view](docs/context-upgrade.md) on demand. The session can retain
+revision-bound views and cited evidence for later reads.
 
 Follow the [conversation lifecycle](docs/session-lifecycle.md), try the
 [worked CLI example](examples/context-conversation/README.md), or use the

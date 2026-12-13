@@ -1402,6 +1402,15 @@ pub fn run_captured(
     )
 }
 
+pub(crate) fn run_guarded(
+    options: &Options,
+    cwd: &Path,
+    stdin: Option<&[u8]>,
+    checkpoint: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<Output> {
+    run_bound(options, cwd, stdin, None, None, None, checkpoint)
+}
+
 #[cfg(test)]
 fn run_with_probe(
     options: &Options,
@@ -1620,7 +1629,7 @@ fn run_bound_as(
                     envelope_sha256: &envelope_sha,
                     expected_target,
                     supplied_runtime,
-                    after_capture: &mut || probe("advanced_captured"),
+                    checkpoint: probe,
                 },
             )?
             .ok_or_else(|| error("advanced report recovery unavailable"));
@@ -1634,6 +1643,7 @@ fn run_bound_as(
         locks.release_state_for_record_work();
         locks.release_record();
         drop(route);
+        probe("will_publish")?;
         let recovery = if history {
             let mut committed = |phase: &str| {
                 if phase == "committed" {
@@ -1780,7 +1790,7 @@ fn run_bound_as(
                 envelope_sha256: &envelope_sha,
                 expected_target,
                 supplied_runtime,
-                after_capture: &mut || probe("advanced_captured"),
+                checkpoint: probe,
             },
         );
         return match captured {
@@ -1896,6 +1906,7 @@ fn run_bound_as(
             receipt_mutation(&mutation)?;
             verify_requested_profile(&report, &mutation, supplied_runtime)?;
             let graphs = mutation_graphs(&mutation, &report, supplied_runtime)?;
+            probe("will_publish")?;
             save(
                 &journal_path,
                 &retained_journal(&mutation, false, "prepared", Some(&graphs), &attribution)?,
@@ -2023,6 +2034,7 @@ fn run_bound_as(
             )?);
             return Ok((mutation, graphs));
         }
+        probe("will_publish")?;
         save(
             &journal_path,
             &retained_journal(&mutation, true, "prepared", Some(&graphs), &attribution)?,
@@ -2062,7 +2074,7 @@ fn run_bound_as(
                 envelope_sha256: &envelope_sha,
                 expected_target,
                 supplied_runtime,
-                after_capture: &mut || probe("advanced_captured"),
+                checkpoint: probe,
             },
             prepared,
         );
@@ -2226,6 +2238,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn revoked_observer_before_publication_cannot_replace_the_canonical_record() {
+        let root = tempfile::tempdir().unwrap();
+        let entry = root.path().join("GROUNDING.yaml");
+        let bytes = b"sources:\n  s.seed: {url: 'https://example.test', read: 2026-09-01}\nknown:\n  p.value: {v: 1, from: s.seed, of: 2026-09-01}\n";
+        fs::write(&entry, bytes).unwrap();
+        let options=Options{file:"-".into(),record:Some(entry.clone()),state_dir:Some(root.path().join("state"))};
+        let report=json!({"event_id":"fenced","date":"2026-12-07","source_quote":"The new value is two.",
+            "updates":[{"kind":"set","id":"p.value","value":2}]});
+        let mut visited=false;
+        let res=run_guarded(&options,root.path(),Some(&serde_json::to_vec(&report).unwrap()),&mut |phase| {
+            if phase=="will_publish" { visited=true;return Err(error("fixture: authority revoked")); }
+            Ok(())
+        });
+        assert!(visited,"{res:?}");
+        assert!(res.is_err() || res.unwrap().code!=0);
+        assert_eq!(fs::read(&entry).unwrap(),bytes);
+        assert_eq!(fs::read_dir(root.path().join("state/journals")).unwrap().count(),0);
     }
 
     #[test]

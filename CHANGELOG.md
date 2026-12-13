@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+- An unfamiliar progress message during a verified routine exchange stays in
+  the private inbox for the next review. It no longer starts a worker on its
+  own. Observer status shows how many pending events are deferred. A new
+  correction takes priority when the worker selects a batch.
+
+- Codex can use a smaller Git marketplace checkout. The Observer can finish
+  its current work after a foreground reply, return to standby with an empty
+  inbox and resume on new evidence without repeated model-driven waits.
+  `observer claim --drain` and `observer complete --compact` report the next
+  action to a worker.
+
+- The checked reader indexes dotted references once per request. It retains
+  literal matches inside prose and overlapping identifiers.
+- For authorized read-only lookups, the native Observer can register and stay
+  idle while a local check verifies direct package field lookups and simple
+  repeats. Unexpected commands, changed values and corrections stay queued
+  for worker review. [Scope and fallback](docs/native-observer.md#read-only-standby)
+
+- Codex invokes one native dispatcher at each of nine lifecycle events. The
+  opening supplies a bounded checked-reader handle. Stored decisions and broad
+  views can be read on demand.
+- Authorized Observer startup uses a session-bound handoff to select the native
+  worker profile. A compact claim can page long messages. Local usage reports
+  separate initial registration from subsequent work.
+- Pending ingestion notices are offered at prompt and tool boundaries. An
+  explicit per-recipient receipt can confirm notice IDs across compaction.
+
 ## 0.20.0 — 2026-12-04
 
 ### Experimental

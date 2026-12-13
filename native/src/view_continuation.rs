@@ -346,7 +346,7 @@ fn home_path(session: &str) -> Result<PathBuf> {
     crate::require(valid_session(session), "invalid context session")?;
     Ok(crate::session_activity::temporary_directory().join(format!("kpopper-view-{session}")))
 }
-fn home(session: &str, create: bool) -> Result<PathBuf> {
+pub(crate) fn home(session: &str, create: bool) -> Result<PathBuf> {
     let path = home_path(session)?;
     if create {
         let mut builder = fs::DirBuilder::new();
@@ -363,6 +363,14 @@ fn home(session: &str, create: bool) -> Result<PathBuf> {
     }
     safe_home(&path)?;
     Ok(path)
+}
+pub(crate) fn existing_home(session: &str) -> Result<Option<PathBuf>> {
+    let path = home_path(session)?;
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+        Ok(_) => { safe_home(&path)?; Ok(Some(path)) }
+    }
 }
 fn safe_file(path: &Path) -> Result<()> {
     if let Ok(m) = fs::symlink_metadata(path) {
@@ -1044,6 +1052,126 @@ pub fn hook(root: &Path, event: &str, payload: &J) -> Result<Option<String>> {
     hook_with_delta(root, event, payload, setting("KPOPPER_VIEW_DELTA", false))
 }
 
+#[derive(Serialize, Deserialize)]
+struct HookRead {
+    epoch: String,
+    revision: String,
+    fingerprint: String,
+    inputs: Option<crate::source_capture::HookInputs>,
+}
+
+pub(crate) fn remember_hook_inputs(
+    root: &Path,
+    session: &str,
+    reader: &crate::public_checked_session::RefreshRead,
+    inputs: Option<crate::source_capture::HookInputs>,
+) -> Result<()> {
+    let b = binding(root, Some(session))?;
+    if !b.directory.join("dispatch.json").is_file() {
+        return Ok(());
+    }
+    let note = HookRead {
+        epoch: b.epoch,
+        revision: reader.revision.clone(),
+        fingerprint: reader.fingerprint.clone(),
+        inputs,
+    };
+    let raw = serde_json::to_vec(&note)?;
+    let path = b.directory.join("dispatch-read.json");
+    crate::codex_hooks::save_private(
+        &path,
+        if raw.len() <= 64 * 1024 {
+            &raw
+        } else {
+            b"null"
+        },
+    )?;
+    // An organic checked read establishes a new basis even when its revision is unchanged.
+    crate::codex_hooks::save_private(&b.directory.join("dispatch-stale.txt"), b"")
+}
+
+/// The dispatcher invalidates a stale checked read. Rebuilding a full replacement
+/// view belongs to the next explicit read, where the reader verifies the real source.
+pub(crate) fn dispatch_boundary(event: &str, payload: &J) -> Result<Option<String>> {
+    if event != "UserPromptSubmit" {
+        return hook_for_session(event, payload);
+    }
+    let sid = payload["session_id"]
+        .as_str()
+        .filter(|id| valid_session(id))
+        .ok_or_else(|| Error("invalid context session".into()))?;
+    let Some((root, state)) = pinned_state(sid)? else {
+        return Ok(None);
+    };
+    if !state.enabled
+        || setting("KPOPPER_SESSION_DISABLE", false)
+        || !setting("KPOPPER_CANONICAL_VIEW", true)
+    {
+        return Ok(None);
+    }
+    if !state.pending.is_empty() {
+        update(&root, sid, false, |s| {
+            s.pending.clear();
+            trim(s);
+            Ok(())
+        })?;
+    }
+    let prior = state
+        .freshness
+        .as_ref()
+        .filter(|f| !f.ids.is_empty())
+        .map(|f| &f.reader)
+        .or(state.reader.as_ref());
+    if prior.is_none() && state.refresh_error.is_none() && state.replacement_route.is_none() {
+        return Ok(None);
+    }
+    let dir = home(sid, false)?;
+    if let Some(reader) = prior {
+        let enabled = reader.enabled(&root);
+        if matches!(enabled, Ok(false)) {
+            return Ok(None);
+        }
+        if matches!(enabled, Ok(true))
+            && state.refresh_error.is_none()
+            && state.replacement_route.is_none()
+            && !state.unacknowledged_refresh
+            && let Some(raw) = crate::codex_hooks::read_private(&dir.join("dispatch-read.json"))
+                .ok()
+                .flatten()
+            && let Ok(hint) = serde_json::from_slice::<HookRead>(&raw)
+            && hint.epoch == state.epoch
+            && hint.revision == reader.revision
+            && hint.fingerprint == reader.fingerprint
+            && hint
+                .inputs
+                .is_some_and(|guard| guard.current(&reader.input, &root))
+        {
+            return Ok(None);
+        }
+    }
+    let revision = prior.map(|r| r.revision.as_str());
+    let key = crate::identity::sha256(&serde_json::to_vec(&json!([
+        sid,
+        state.epoch,
+        revision,
+        state.replacement_route
+    ]))?);
+    let marker = dir.join("dispatch-stale.txt");
+    if crate::codex_hooks::read_private(&marker)
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some(key.as_bytes())
+    {
+        return Ok(None);
+    }
+    let _ = crate::codex_hooks::save_private(&marker, key.as_bytes());
+    Ok(Some(format!(
+        "KPOPPER_SOURCE_REFRESH {}\nStored evidence needs a new checked read before relying on its current value. Use context for the relevant IDs or re-open the selected view. An unrelated task can use current-turn evidence directly.",
+        json!({"schema":"kpopper.source-refresh/v1","previous_revision":revision,"revision":null,"status":"recheck_on_use"})
+    )))
+}
+
 /// Dedicated host entry point. State is looked up only by the validated host
 /// session ID, then its private, canonical workspace root is used for all
 /// existing root/session/epoch checks. An unmanaged session never calls the
@@ -1057,6 +1185,12 @@ pub fn hook_for_session(event: &str, payload: &J) -> Result<Option<String>> {
         return Ok(None);
     };
     if !state.enabled {
+        return Ok(None);
+    }
+    if state.base.is_none() && state.pending.is_empty() && state.history.is_empty()
+        && state.references.is_empty() && state.reader.is_none() && state.freshness.is_none()
+        && state.refresh_error.is_none() && state.replacement_route.is_none() && !state.unacknowledged_refresh
+        && (event != "PostToolUse" || markers(payload.get("tool_response").or_else(||payload.get("tool_output")).unwrap_or(&J::Null)).is_empty()) {
         return Ok(None);
     }
     hook(&root, event, payload)

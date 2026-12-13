@@ -5,39 +5,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"../../scripts/session_open.sh\" --host codex"
-          },
-          {
-            "type": "command",
-            "command": "\"../../scripts/ingestion_hook.sh\" codex start",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"../../scripts/hook.sh\" \"ground_hook.py\" codex start",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"../../scripts/session_gate.sh\" --host codex --context SessionStart",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"../../scripts/hook.sh\" observer_hook.py",
-            "timeout": 10,
+            "command": "\"../../scripts/hook.sh\" codex-event SessionStart",
+            "timeout": 3,
             "additionalContextLimit": 1800
           }
         ]
@@ -45,12 +14,12 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^(collaborationsend_message|send_message|collaboration[.]send_message)$",
+        "matcher": "^(collaborationsend_message|send_message|collaboration[.]send_message|collaborationspawn_agent|spawn_agent|collaboration[.]spawn_agent|Agent|followup_task|collaborationfollowup_task|collaboration[.]followup_task)$",
         "hooks": [
           {
             "type": "command",
-            "command": "\"../../scripts/hook.sh\" observer_hook.py",
-            "timeout": 5
+            "command": "\"../../scripts/hook.sh\" codex-event PreToolUse",
+            "timeout": 3
           }
         ]
       }
@@ -60,47 +29,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"../../scripts/ingestion_hook.sh\" codex wait",
-            "async": true,
-            "timeout": 130
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"../../scripts/hook.sh\" \"ground_hook.py\" codex read",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"../../scripts/hook.sh\" \"continuation_hook.py\" codex",
-            "timeout": 10,
+            "command": "\"../../scripts/hook.sh\" codex-event PostToolUse",
+            "timeout": 3,
             "additionalContextLimit": 0
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"../../scripts/session_gate.sh\" --host codex --context PostToolUse",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"../../scripts/hook.sh\" observer_hook.py",
-            "timeout": 10,
-            "additionalContextLimit": 1800
           }
         ]
       }
@@ -110,46 +41,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"../../scripts/ingestion_hook.sh\" codex wait",
-            "async": true,
-            "timeout": 130
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"../../scripts/hook.sh\" \"ground_hook.py\" codex prompt",
-            "timeout": 15
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"../../scripts/session_gate.sh\" --host codex --context UserPromptSubmit"
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"../../scripts/hook.sh\" \"continuation_hook.py\" codex",
-            "timeout": 15,
+            "command": "\"../../scripts/hook.sh\" codex-event UserPromptSubmit",
+            "timeout": 3,
             "additionalContextLimit": 0
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"../../scripts/hook.sh\" observer_hook.py",
-            "timeout": 10,
-            "additionalContextLimit": 1800
           }
         ]
       }
@@ -159,18 +53,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"../../scripts/hook.sh\" \"continuation_hook.py\" codex",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"../../scripts/hook.sh\" observer_hook.py",
-            "timeout": 10,
-            "additionalContextLimit": 1800
+            "command": "\"../../scripts/hook.sh\" codex-event Stop",
+            "timeout": 3
           }
         ]
       }
@@ -180,18 +64,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"../../scripts/hook.sh\" \"continuation_hook.py\" codex",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"../../scripts/hook.sh\" observer_hook.py",
-            "timeout": 10,
-            "additionalContextLimit": 1800
+            "command": "\"../../scripts/hook.sh\" codex-event PreCompact",
+            "timeout": 3
           }
         ]
       }
@@ -201,27 +75,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"../../scripts/hook.sh\" \"continuation_hook.py\" codex",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"../../scripts/session_gate.sh\" --host codex --context PostCompact",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"../../scripts/hook.sh\" observer_hook.py",
-            "timeout": 10,
-            "additionalContextLimit": 1800
+            "command": "\"../../scripts/hook.sh\" codex-event PostCompact",
+            "timeout": 3
           }
         ]
       }
@@ -231,8 +86,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"../../scripts/hook.sh\" \"continuation_hook.py\" codex",
-            "timeout": 10
+            "command": "\"../../scripts/hook.sh\" codex-event Interrupt",
+            "timeout": 3
           }
         ]
       }
@@ -242,9 +97,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"../../scripts/hook.sh\" observer_hook.py",
-            "timeout": 10,
-            "additionalContextLimit": 1800
+            "command": "\"../../scripts/hook.sh\" codex-event SessionEnd",
+            "timeout": 3
           }
         ]
       }
