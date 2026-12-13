@@ -1209,7 +1209,7 @@ fn hook_impl(payload: &Value, cwd: &Path, bound_record: Option<&Path>) -> Output
                 .unwrap_or_else(|| "the running kpop executable path".into());
             let mut message = if let Some(task) = launch {
                 format!(
-                    "If maintenance is authorized, start the native spawn_agent tool now with task_name={task}, agent_type=worker, model=gpt-6-luna, reasoning_effort=high, fork_turns=none. For a lookup or repeat request a single tool-free reply. If AGENTS.md authorizes the whole session, the reply is KPOP_READY bootstrap AGENTS.md. Name the actual source. For permission starting only at registration use KPOP_READY now followed by its source. For other tasks send primary {primary}, workspace, grant and start boundary, same provider, {executable:?} and {guide:?} to register and work. Run independent reads alongside startup when supported. Never wait for the worker to answer the user."
+                    "kpopper Observer: only when maintenance is authorized, your first action must call the native spawn_agent tool with task_name={task}, agent_type=worker, model=gpt-6-luna, reasoning_effort=high, fork_turns=none. In its message for file lookups or repeats require a single tool-free reply. For standing permission from AGENTS.md use KPOP_READY bootstrap AGENTS.md. Name the actual source. For permission starting at registration use KPOP_READY now followed by its source. Otherwise send primary {primary}, workspace, grant and start boundary, same provider, {executable:?} and {guide:?} to register and work. Run independent reads alongside startup when supported. Do not wait for the worker."
                 )
             } else {
                 format!(
@@ -1234,6 +1234,27 @@ fn hook_impl(payload: &Value, cwd: &Path, bound_record: Option<&Path>) -> Output
                 message.push_str(gap_message);
             }
             return notice(hook_event, &message);
+        }
+        // The host can proceed straight to a read without starting the worker.
+        // Offer the same single-use handle once. No new authority or capture is
+        // inferred from tool activity and no reserved launch is repeated.
+        if hook_event == "PostToolUse"
+            && !is_observer_spawn(payload)
+            && let Some(task) = launch
+            && matches!(store.reserved_launch(primary), Ok(None))
+            && store
+                .offer_once(
+                    primary,
+                    &crate::identity::sha256(format!("unclaimed-observer:{task}").as_bytes()),
+                )
+                .unwrap_or(false)
+        {
+            return notice(
+                hook_event,
+                &format!(
+                    "The kpopper Observer handoff is unclaimed. Only if authorized, use spawn_agent now with task_name={task}, agent_type=worker, model=gpt-6-luna, reasoning_effort=high, fork_turns=none and the opening scope instructions. Continue without waiting."
+                ),
+            );
         }
     }
     if let Some(message) = attention_message(&status) {

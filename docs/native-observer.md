@@ -72,6 +72,12 @@ attested worker can activate this registration. Current-only permission
 starts at registration. Standing permission can include the pinned opening.
 The regular command registration remains available.
 
+If a host skips the initial handoff and runs another tool first, the dispatcher
+can offer the same unclaimed launch once more. The primary still checks the
+original permission. A reserved launch never gets a second worker. When the
+host provides a turn ID, a subsequent turn may request review again for an
+unclaimed event. A live claim remains with its worker.
+
 When a native worker starts with real work, a command registration linked to the
 reserved launch reports `registration_mode: on_demand`. Its registration receipt
 still uses command-based usage accounting. An uncorrelated command registration

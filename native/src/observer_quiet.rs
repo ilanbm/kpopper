@@ -206,8 +206,21 @@ fn progress(text: &str) -> bool {
     else {
         return false;
     };
+    // Pure narration of how a projection will be read. The actual invocation,
+    // its result and the answer must still pass independent verification.
+    let details = details.trim_end_matches('.');
+    let details = [
+        " in one terminal command",
+        " in a single terminal command",
+        " with one terminal command",
+        " with a single terminal command",
+        " using the terminal",
+        " in the terminal",
+    ]
+    .iter()
+    .find_map(|suffix| details.strip_suffix(suffix))
+    .unwrap_or(details);
     let mut words = details
-        .trim_end_matches('.')
         .split_whitespace()
         .map(|word| word.trim_matches(','));
     words.clone().count() <= 24
@@ -371,6 +384,15 @@ mod tests {
             "I’ll read the requested fields from package.json and leave the project untouched."
         ));
         assert!(progress("I will inspect scripts.build in the manifest."));
+        assert!(progress(
+            "I’ll read the two requested fields from `package.json` in one terminal command."
+        ));
+        assert!(!progress(
+            "I’ll read the manifest and publish it in one terminal command."
+        ));
+        assert!(!progress(
+            "I’ll read the manifest in one terminal command. We changed the budget."
+        ));
         assert!(!progress(
             "I’ll read the manifest. The current version is 3.0."
         ));

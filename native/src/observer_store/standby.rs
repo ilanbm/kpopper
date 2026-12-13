@@ -321,15 +321,14 @@ impl Store {
         let wake = if review {
             // UserPromptSubmit may precede the corresponding transcript row.
             // Two quick turns must not share one global "incoming" cooldown.
-            let first = match events.get(classification.completed) {
-                Some(e) => format!("event:{}", e.id),
-                None => format!(
-                    "incoming:{}",
-                    turn.filter(|v| C::valid_id(v)).unwrap_or("unknown")
-                ),
-            };
+            // A notice is an attempt, not proof that the worker took the
+            // claim. A later prompt may retry an unclaimed earlier event.
+            let first = events
+                .get(classification.completed)
+                .map_or("incoming", |event| event.id.as_str());
+            let turn = turn.filter(|v| C::valid_id(v)).unwrap_or("unknown");
             Some(crate::identity::sha256(
-                format!("observer-wake:{}:{first}", current.generation).as_bytes(),
+                format!("observer-wake:{}:{first}:{turn}", current.generation).as_bytes(),
             ))
         } else {
             None

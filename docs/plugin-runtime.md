@@ -24,6 +24,12 @@ opener's `KPOPPER_AGENT_CONTEXT.command` points to the canonical native executab
 A globally installed CLI does not satisfy plugin hooks; each active cache needs its
 own `scripts/runtime/TARGET` payload.
 
+After a Git marketplace refresh, check the active plugin folder again. A
+client that replaced its cached checkout may have removed the local runtime
+even when the source revision stayed the same. Finish the refresh, run the
+matching installer in that active folder if the binary is missing, and
+verify the hooks from a fresh session. Keep hook review enabled.
+
 When the runtime is missing, the session opener prints the diagnostic and the exact
 install command for that plugin copy on standard output, which Claude Code and Codex add
 to the agent's context at session start. The agent can then offer to run it and ask for a

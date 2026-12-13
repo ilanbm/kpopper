@@ -1438,3 +1438,75 @@ fn consecutive_wakes_before_the_host_appends_the_prompt_use_distinct_turns() {
     );
     assert!(ask("three").contains("followup_task"));
 }
+
+#[test]
+fn an_unclaimed_review_can_wake_again_on_a_new_turn_but_not_twice_in_one_turn() {
+    let (h, path) = standby_host("bootstrap", "high", true);
+    append_event(
+        &path,
+        "response_item",
+        json!({"type":"message","role":"user","content":"The owner corrected the count to 19."}),
+    );
+    let ask =
+        |turn: &str| {
+            h.event("UserPromptSubmit", "parent",
+        json!({"turn_id":turn, "transcript_path":path, "prompt":"Repeat the previous answer."}))
+        };
+    assert!(ask("a").contains("followup_task"));
+    assert!(!ask("a").contains("followup_task"));
+    assert!(ask("b").contains("followup_task"));
+    let c = drain(&h, "0");
+    assert!(
+        c["claim"]["events"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("19")
+    );
+    assert!(!ask("c").contains("followup_task"));
+}
+
+#[test]
+fn a_missed_startup_gets_one_conditional_handoff_without_capturing_anything() {
+    let h = Host::new();
+    let dir = h.temp.path().join("host/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rollout-startup.jsonl");
+    append_event(
+        &path,
+        "session_meta",
+        json!({"id":"startup","source":"cli","model_provider":"fixture"}),
+    );
+    let start = h.event(
+        "SessionStart",
+        "startup",
+        json!({"source":"startup","transcript_path":path}),
+    );
+    let handle = start
+        .split_once("task_name=")
+        .unwrap()
+        .1
+        .split(',')
+        .next()
+        .unwrap();
+    let post = || {
+        h.event(
+            "PostToolUse",
+            "startup",
+            json!({"tool_name":"Read","transcript_path":path}),
+        )
+    };
+    let reminder = post();
+    assert!(
+        reminder.contains(handle) && reminder.contains("authorized"),
+        "{reminder}"
+    );
+    assert!(post().is_empty());
+    let state: Value = serde_json::from_str(&h.ok(
+        &["observer", "status", "--primary", "startup"],
+        None,
+        "startup",
+    ))
+    .unwrap();
+    assert!(state["value"]["authority_ref"].is_null());
+    assert_eq!(state["value"]["pending_events"], 0);
+}
