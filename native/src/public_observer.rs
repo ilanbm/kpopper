@@ -1214,7 +1214,7 @@ fn hook_impl(payload: &Value, cwd: &Path, bound_record: Option<&Path>) -> Output
                 .unwrap_or_else(|| "the running kpop executable path".into());
             let mut message = if let Some(task) = launch {
                 format!(
-                    "kpopper Observer: only when maintenance is authorized, your first action must call the native spawn_agent tool with task_name={task}, agent_type=worker, model=gpt-6-luna, reasoning_effort=high, fork_turns=none. In its message for file lookups or repeats require a single tool-free reply. For standing permission from AGENTS.md use KPOP_READY bootstrap AGENTS.md. Name the actual source. For permission starting at registration use KPOP_READY now followed by its source. Otherwise send primary {primary}, workspace, grant and start boundary, same provider, {executable:?} and {guide:?} to register and work. Run independent reads alongside startup when supported. Do not wait for the worker."
+                    "kpopper Observer: only when maintenance is authorized, first call the native spawn_agent tool with task_name={task}, agent_type=worker, model=gpt-6-luna, reasoning_effort=high, fork_turns=none. In its message for lookups or repeats require a FINAL answer only, no tools or commentary, then end the turn. For standing permission from AGENTS.md use KPOP_READY bootstrap AGENTS.md. Name the actual source. For permission starting now use KPOP_READY now followed by its source. For other work send primary {primary}, workspace, grant, start boundary, same provider, {executable:?} and {guide:?} to register and work. Run independent reads alongside startup when supported. Do not wait."
                 )
             } else {
                 format!(
@@ -1239,6 +1239,12 @@ fn hook_impl(payload: &Value, cwd: &Path, bound_record: Option<&Path>) -> Output
                 message.push_str(gap_message);
             }
             return notice(hook_event, &message);
+        }
+        if hook_event == "UserPromptSubmit"
+            && launch.is_some()
+            && let Ok(Some(recovery)) = standby::recover_unregistered(&store, primary, transcript)
+        {
+            return notice(hook_event, &recovery);
         }
         // The host can proceed straight to a read without starting the worker.
         // Offer the same single-use handle once. No new authority or capture is

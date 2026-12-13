@@ -185,7 +185,7 @@ fn progress(text: &str) -> bool {
     ];
     const OBJECTS: &[&str] = &["package.json", "manifest", "package"];
     const TERMS: &str = "the requested both two fields field directly from in same existing and return their its
-                         exact values value command file keep leave checkout knowledge project record
+                         exact values value command file keep keeping leave leaving checkout knowledge project record
                          unchanged untouched read-only direct only order report exactly them metadata
                          package project's now read check inspect then handoff observer
                          required kpopper startup instructions name packagemanager version";
@@ -384,6 +384,12 @@ mod tests {
             "I’ll read the requested fields from package.json and leave the project untouched."
         ));
         assert!(progress("I will inspect scripts.build in the manifest."));
+        assert!(progress(
+            "I’ll read only the requested manifest fields, leaving the record untouched."
+        ));
+        assert!(!progress(
+            "I’ll read the manifest, leaving the count at 19."
+        ));
         assert!(progress(
             "I’ll read the two requested package fields directly and leave the project and knowledge record unchanged."
         ));

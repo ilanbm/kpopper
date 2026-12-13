@@ -75,6 +75,9 @@ The regular command registration remains available.
 If a host skips the initial handoff and runs another tool first, the dispatcher
 can offer the same unclaimed launch once more. The primary still checks the
 original permission. A reserved launch never gets a second worker. When the
+first reply was incomplete or the worker used tools before acknowledging, a
+later prompt can request command registration from the same verified worker.
+The recovery request does not authorize capture. When the
 host provides a turn ID, a subsequent turn may request review again for an
 unclaimed event. A live claim remains with its worker. A verified worker turn
 that has just started also suppresses duplicate wake requests while the worker

@@ -4,7 +4,9 @@ In Codex, the primary hands authorized routine knowledge retention to one native
 
 ## Read-only standby
 
-When the primary delegates a routine lookup with a scoped `KPOP_READY` handoff, reply with only the requested line. Include `bootstrap` for authority that covers the opening or `now` for authority starting at registration, and a short reference to the actual instruction. The host verifies this worker and registers it. Use no tools for that acknowledgement. Only the verified launch on this project's primary can use this path.
+When the primary delegates a routine lookup with a scoped `KPOP_READY` handoff, give only the requested line as your final answer and end the turn. Include `bootstrap` for authority that covers the opening or `now` for authority starting at registration, and a short reference to the actual instruction. The host verifies this worker and registers it. Use no tools or progress messages for that acknowledgement. Only the verified launch on this project's primary can use this path.
+
+If a recovery message says registration was never verified, use the command registration below with the supplied scope. A progress message or partial reply cannot authorize capture.
 
 On a review notice you are already registered. Skip registration. Run the supplied `observer claim --drain` command, inspect `value.claim.events` and finish authorized work in the background even after the primary answers. A wake supplies no additional authority. Follow the next action below.
 

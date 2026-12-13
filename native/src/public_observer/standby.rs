@@ -167,6 +167,43 @@ pub(super) fn activate(
     register(&options, &args, cwd, Some(&handle)).map(Some)
 }
 
+/// A progress message is not a registration receipt. When an earlier launch
+/// did not complete registration, give the primary one route back to that
+/// same native worker. This path never enables capture or widens the scope.
+pub(super) fn recover_unregistered(
+    store: &Store,
+    primary: &str,
+    path: &Path,
+) -> Result<Option<String>> {
+    let Some((handle, offset)) = store.reserved_launch(primary)? else {
+        return Ok(None);
+    };
+    let Some(child) = worker_id(path, primary, &handle, offset)? else {
+        return Ok(None);
+    };
+    let (parent, worker) = crate::observer_attestation::registration_paths(
+        Some(path.to_owned()),
+        None,
+        primary,
+        &child,
+    )?;
+    let proof = crate::observer_attestation::inspect(&parent, &worker, primary, &child, "high")?;
+    if proof.agent_path.as_deref() != Some("/root/observer") {
+        return Ok(None);
+    }
+    let executable = std::env::current_exe()?;
+    let guide = std::env::var("KPOPPER_OBSERVER_GUIDE").unwrap_or_else(|_| "OBSERVER.md".into());
+    let key = crate::identity::sha256(format!("resume-unregistered:{handle}:{child}").as_bytes());
+    if store.reserved_launch(primary)? != Some((handle, offset))
+        || !store.offer_once(primary, &key)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "The existing Observer has no verified registration. Only if authorized, use followup_task with target=\"/root/observer\". Supply primary {primary}, worker {child}, the actual grant and its start boundary, {executable:?} and {guide:?}. Tell it to use observer register and claim --drain per the guide. Include the opening only if the grant covers it. If unavailable, retain within existing foreground authority."
+    )))
+}
+
 pub(super) fn filter(
     store: &Store,
     status: &C::Status,

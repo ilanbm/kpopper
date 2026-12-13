@@ -1551,3 +1551,55 @@ fn a_verified_review_in_progress_does_not_receive_repeated_wake_requests() {
     started(chrono::Utc::now() - chrono::Duration::minutes(2));
     assert!(prompt("fourth").contains("followup_task"));
 }
+
+#[test]
+fn an_incomplete_receipt_recovers_only_the_original_verified_child_without_backfill() {
+    let (h, path) = standby_transcript("bootstrap", "high", true, "spawn", Some("function_call"));
+    let request = "Please record this correction.";
+    let prompt = || {
+        h.event(
+            "UserPromptSubmit",
+            "parent",
+            json!({"turn_id":"second","transcript_path":path,"prompt":request}),
+        )
+    };
+    let recovery = prompt();
+    assert!(
+        recovery.contains("followup_task")
+            && recovery.contains("/root/observer")
+            && recovery.contains("register")
+            && recovery.contains("authorized"),
+        "{recovery}"
+    );
+    assert!(!recovery.contains("task_name="));
+    assert!(prompt().is_empty());
+    let state = standby_status(&h);
+    assert!(state["registration"].is_null() && state["authority_ref"].is_null());
+    assert_eq!(state["pending_events"], 0);
+    h.ok(
+        &[
+            "observer",
+            "register",
+            "--primary",
+            "parent",
+            "--observer",
+            "child",
+            "--effort",
+            "high",
+            "--authority-ref",
+            "new grant",
+        ],
+        None,
+        "child",
+    );
+    assert_eq!(standby_status(&h)["registration_mode"], "on_demand");
+    assert_eq!(standby_status(&h)["pending_events"], 0);
+    let (wrong, p) = standby_transcript("bootstrap", "low", true, "spawn", Some("function_call"));
+    let denied = wrong.event(
+        "UserPromptSubmit",
+        "parent",
+        json!({"turn_id":"second","transcript_path":p,"prompt":request}),
+    );
+    assert!(!denied.contains("followup_task"));
+    assert!(standby_status(&wrong)["registration"].is_null());
+}
