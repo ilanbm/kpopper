@@ -1,6 +1,10 @@
 #!/bin/sh
 # Resolve the native executable shipped with this exact plugin/package copy.
 case "$0" in
+  [A-Za-z]:\\*|\\\\*)
+    # Git Bash may receive the original Windows path as $0.
+    script_path=$(cygpath -u "$0") || exit 1
+    HERE=${script_path%/*} ;;
   /*) HERE=${0%/*} ;;
   */*) HERE=$(CDPATH='' cd -- "${0%/*}" && pwd) || exit 1 ;;
   *) HERE=$PWD ;;

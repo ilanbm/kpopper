@@ -1,6 +1,10 @@
 #!/bin/sh
 # Hooks never install a runtime or forward child failures as flow control.
 case "$0" in
+  [A-Za-z]:\\*|\\\\*)
+    # Git Bash may receive the original Windows path as $0.
+    script_path=$(cygpath -u "$0") || exit 0
+    HERE=${script_path%/*} ;;
   /*) HERE=${0%/*} ;;
   */*) HERE=$(CDPATH='' cd -- "${0%/*}" && pwd) || exit 0 ;;
   *) HERE=$PWD ;;

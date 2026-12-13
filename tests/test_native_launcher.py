@@ -212,6 +212,26 @@ class NativeShellLaunchers(unittest.TestCase):
                 binary.unlink()
         self.assertFalse(self.python_called.exists())
 
+    def test_git_bash_accepts_native_script_paths_outside_the_working_directory(self):
+        self.use_platform("MINGW64_NT-10.0", "x86_64")
+        binary = self.plugin / "scripts/runtime/windows-x86_64/kpop.exe"
+        binary.parent.mkdir(parents=True)
+        self.write_executable(binary, '#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        self.write_executable(self.tools / "cygpath",
+                              '#!/bin/sh\n[ "$1" = -u ] || exit 91\n'
+                              'printf "%s/%s\\n" "$REAL_SCRIPTS" "${2##*\\\\}"\n')
+        for script, arguments, expected in [
+            ("hook.sh", ["codex-event", "SessionStart"], "_codex-event\nSessionStart\n"),
+            ("native_runtime.sh", ["--path"], str(binary) + "\n"),
+        ]:
+            with self.subTest(script=script):
+                # Give the real script the backslash-containing $0 used by Git Bash.
+                native = "C:\\plugin with spaces\\scripts\\" + script
+                run = subprocess.run(["sh", "-c", (self.plugin / "scripts" / script).read_text(),
+                                      native, *arguments], cwd=self.root, text=True, capture_output=True,
+                                     env=dict(self.env, REAL_SCRIPTS=str(self.plugin / "scripts")))
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, ""))
+
     def test_a_windows_package_without_its_runtime_offers_the_powershell_installer(self):
         # The fake names the directory it is given, so the offer shows which one was converted.
         self.write_executable(self.tools / "cygpath",
