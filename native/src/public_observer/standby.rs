@@ -109,7 +109,12 @@ fn ready(path: &Path) -> Result<Option<(String, bool)>> {
                     _ => return Ok(None),
                 };
                 let Some(authority) = fields.next().map(str::trim).filter(|s| {
-                    !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
+                    !s.is_empty()
+                        && s.len() <= 512
+                        && !s.chars().any(char::is_control)
+                        && !s
+                            .trim_matches(['<', '>', '{', '}', '$'])
+                            .eq_ignore_ascii_case("AUTHORITY_REF")
                 }) else {
                     return Ok(None);
                 };

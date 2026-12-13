@@ -1209,7 +1209,7 @@ fn hook_impl(payload: &Value, cwd: &Path, bound_record: Option<&Path>) -> Output
                 .unwrap_or_else(|| "the running kpop executable path".into());
             let mut message = if let Some(task) = launch {
                 format!(
-                    "If maintenance is authorized, start the native spawn_agent tool now with task_name={task}, agent_type=worker, model=gpt-6-luna, reasoning_effort=high, fork_turns=none. In its message for a file lookup or repeat, send only 'No tools. Reply exactly: KPOP_READY bootstrap AUTHORITY_REF'. Replace AUTHORITY_REF with the actual grant. Use bootstrap only for standing permission covering the opening, otherwise replace it with now. For other tasks send primary {primary}, workspace, grant and start boundary, same provider, {executable:?} and {guide:?} to register and work. Run independent reads alongside startup when supported. Never wait for the worker to answer the user."
+                    "If maintenance is authorized, start the native spawn_agent tool now with task_name={task}, agent_type=worker, model=gpt-6-luna, reasoning_effort=high, fork_turns=none. For a lookup or repeat request a single tool-free reply. If AGENTS.md authorizes the whole session, the reply is KPOP_READY bootstrap AGENTS.md. Name the actual source. For permission starting only at registration use KPOP_READY now followed by its source. For other tasks send primary {primary}, workspace, grant and start boundary, same provider, {executable:?} and {guide:?} to register and work. Run independent reads alongside startup when supported. Never wait for the worker to answer the user."
                 )
             } else {
                 format!(

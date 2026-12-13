@@ -10,7 +10,7 @@ static PROJECT: LazyLock<Regex> = LazyLock::new(|| {
 });
 static EXEC: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-    r#"(?s)^\s*(?:const|let|var)\s+(\w+)\s*=\s*await\s+tools\.exec_command\(\s*\{\s*["']?cmd["']?\s*:\s*("(?:[^"\\]|\\.)*")\s*((?:,\s*["']?(?:workdir|max_output_tokens|yield_time_ms)["']?\s*:\s*(?:"[^"\\]*"|[0-9]+)\s*)*)\}\s*\)\s*;?\s*text\(\s*(\w+)(?:\.output)?\s*\)\s*;?\s*$"#
+    r#"(?s)^\s*(?:const|let|var)\s+(\w+)\s*=\s*await\s+tools\.exec_command\(\s*\{\s*["']?cmd["']?\s*:\s*("(?:[^"\\]|\\.)*")\s*((?:,\s*["']?(?:workdir|max_output_tokens|yield_time_ms)["']?\s*:\s*(?:"[^"\\]*"|[0-9]+)\s*)*)\}\s*\)\s*;?\s*text\(\s*(\w+)(?:\.output(?:\.trim(?:Start|End)?\(\))?)?\s*\)\s*;?\s*$"#
 ).unwrap()
 });
 static DISCOVERY: LazyLock<Regex> = LazyLock::new(|| {
@@ -275,6 +275,34 @@ pub(super) fn verified(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn printing_a_trimmed_projection_still_rejects_other_code() {
+        let allowed = |expr: &str| {
+            let input = format!(
+                r#"const r = await tools.exec_command({{cmd:"jq -r .name package.json",max_output_tokens:50}}); text({expr})"#
+            );
+            read_only_call(
+                &serde_json::json!({"type":"custom_tool_call","name":"exec","input":input}),
+                Path::new("."),
+            )
+        };
+        for expr in [
+            "r.output.trim()",
+            "r.output.trimEnd()",
+            "r.output.trimStart()",
+        ] {
+            assert!(allowed(expr), "{expr}");
+        }
+        for expr in [
+            "other.output.trim()",
+            "r.output.trim(callback())",
+            "r.output.replace(/x/, 'y')",
+            "r.output.trim()); send(r",
+        ] {
+            assert!(!allowed(expr), "{expr}");
+        }
+    }
+
     #[test]
     fn a_similar_name_is_not_the_reserved_worker() {
         let call = |name: &str, effort: &str| {

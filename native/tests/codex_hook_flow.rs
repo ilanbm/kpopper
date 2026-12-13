@@ -936,11 +936,20 @@ fn standby_transcript(
             "child",
         );
     } else {
-        let reply_scope = if scope == "mid-turn" { "now" } else { scope };
+        let reply_scope = match scope {
+            "mid-turn" => "now",
+            "placeholder" => "bootstrap",
+            _ => scope,
+        };
+        let source = if scope == "placeholder" {
+            "AUTHORITY_REF"
+        } else {
+            "project instruction"
+        };
         append_event(
             &worker,
             "event_msg",
-            json!({"type":"task_complete","turn_id":"one","last_agent_message":format!("KPOP_READY {reply_scope} project instruction")}),
+            json!({"type":"task_complete","turn_id":"one","last_agent_message":format!("KPOP_READY {reply_scope} {source}")}),
         );
     }
     append_event(
@@ -1144,6 +1153,7 @@ fn standby_requires_current_scope_reservation_and_native_identity() {
     for (scope, effort, reserved) in [
         ("now", "low", true),
         ("unknown", "high", true),
+        ("placeholder", "high", true),
         ("bootstrap", "high", false),
     ] {
         let (h, _) = standby_host(scope, effort, reserved);
